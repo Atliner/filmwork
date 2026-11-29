@@ -1041,7 +1041,7 @@ app.get('/api/ads/serve', optionalUser, asyncRoute(async (req, res) => {
   const rows = await query(
     `SELECT a.public_id, a.headline, a.body, ap.placement, a.asset_type, a.creative_url,
             a.target_url, a.skip_after_seconds, a.duration_seconds, a.budget, a.spent,
-            a.owner_campaign, ap.bid_multiplier
+            a.owner_campaign, a.creative_revision, ap.bid_multiplier
      FROM ad_campaign_placements ap JOIN ads a ON a.id = ap.ad_id
      WHERE ap.placement = :placement AND a.status = 'active' AND a.deleted_at IS NULL
        AND a.starts_at <= UTC_TIMESTAMP(3) AND a.ends_at > UTC_TIMESTAMP(3)
@@ -1051,7 +1051,7 @@ app.get('/api/ads/serve', optionalUser, asyncRoute(async (req, res) => {
   );
   if (!rows.length) return res.json({ ad: null });
   const row = chooseAd(rows);
-  const adSession = createAdSession(row.public_id, { placement });
+  const adSession = createAdSession(row.public_id, { placement, revision:Number(row.creative_revision || 0) });
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     ad: {
@@ -1075,10 +1075,11 @@ async function recordAdEvent(req, adId, session, eventType, { requireImpression 
   const sessionKey = hmacHex(`${adId}:${session}`);
   const accepted = await withTransaction(async (connection) => {
     const [ads] = await connection.execute(
-      'SELECT id, placement, unit_price, budget, spent, status, owner_campaign FROM ads WHERE public_id = :adId AND deleted_at IS NULL FOR UPDATE',
+      'SELECT id, placement, unit_price, budget, spent, status, owner_campaign, creative_revision FROM ads WHERE public_id = :adId AND deleted_at IS NULL FOR UPDATE',
       { adId: adId },
     );
     assert(ads[0], 404, 'AD_NOT_FOUND', 'تبلیغ پیدا نشد.');
+    if (Number(claims.revision || 0) !== Number(ads[0].creative_revision || 0)) return false;
     const eventPlacement = claims.placement || ads[0].placement;
     const [slots] = await connection.execute('SELECT CAST(unit_price AS CHAR) AS unit_price FROM ad_campaign_placements WHERE ad_id = :id AND placement = :placement', { id:ads[0].id, placement:eventPlacement });
     assert(slots[0], 422, 'INVALID_AD_SESSION', 'جایگاه نمایش نامعتبر است.');

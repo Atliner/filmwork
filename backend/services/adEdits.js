@@ -90,7 +90,7 @@ async function review(publicId, revisionId, decision, note) {
     await connection.execute(`UPDATE ads SET campaign_name=:name,headline=:headline,body=:body,placement=:placement,asset_type=:asset,
       creative_url=:creative,creative_local_path=:localPath,target_url=:target,telegram_click_mode=:clickMode,landing_mode=:landingMode,
       telegram_post_text=:post,telegram_buttons=:buttons,budget=:budget,unit_price=ROUND(:price * :bid,2),bid_multiplier=:bid,
-      skip_after_seconds=:skipAfter,duration_seconds=:duration,starts_at=:starts,ends_at=:ends,status='paused',review_note=:note,reviewed_at=UTC_TIMESTAMP(3) WHERE id=:id`,{
+      skip_after_seconds=:skipAfter,duration_seconds=:duration,starts_at=:starts,ends_at=:ends,status='paused',creative_revision=creative_revision+1,review_note=:note,reviewed_at=UTC_TIMESTAMP(3) WHERE id=:id`,{
       id:ad.id,name:p.campaignName,headline:p.headline,body:p.body,placement:placements[0],asset:p.assetType,creative:p.creativeUrl,localPath:p.creativeLocalPath,
       target:p.targetUrl,clickMode:p.clickMode,landingMode:p.landingMode,post:p.telegramPostText,buttons:JSON.stringify(p.buttons),budget:p.budget,
       price:rates.get(placements[0]),bid,skipAfter:p.skipAfter,duration:placementMeta(placements[0]).group === 'banner' ? policy.defaultBannerDuration : policy.defaultVideoDuration,

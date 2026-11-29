@@ -315,6 +315,7 @@ CREATE TABLE IF NOT EXISTS ads (
   owner_campaign BOOLEAN NOT NULL DEFAULT FALSE,
   creative_local_path VARCHAR(255) NULL,
   review_note VARCHAR(255) NULL,
+  creative_revision INT UNSIGNED NOT NULL DEFAULT 0,
   reviewed_at TIMESTAMP(3) NULL,
   deleted_at TIMESTAMP(3) NULL,
   starts_at TIMESTAMP(3) NOT NULL,

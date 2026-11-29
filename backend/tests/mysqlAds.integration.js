@@ -715,6 +715,7 @@ test('campaign edits stop serving until revision-specific review, reconcile budg
   let id;
   try {
     id=await createCampaign('text_home','10');
+    const oldSession=require('../lib/adSession').createAdSession(id,{placement:'text_home'});
     const start=new Date(Date.now()-60000).toISOString(), end=new Date(Date.now()+7200000).toISOString();
     const edit={campaignName:'Edited campaign',headline:'New headline',body:'new content',placements:['text_home','text_search'],budget:'20.50',startsAt:start,endsAt:end,assetType:'image',targetUrl:'https://example.com/edited',landingMode:'intermediate',bidMultiplier:2,telegramPostText:'review me',telegramButtons:[{text:'Go',url:'https://example.com/button'}]};
     const send=async payload=>request(`/api/advertiser/campaigns/${id}/edit`,'POST',payload);
@@ -742,6 +743,9 @@ test('campaign edits stop serving until revision-specific review, reconcile budg
     const rates=await query('SELECT placement,unit_price,bid_multiplier FROM ad_campaign_placements WHERE ad_id=:id ORDER BY placement',{id:row.id});
     assert.deepEqual(rates.map(x=>x.placement),['text_home','text_search']); assert.ok(rates.every(x=>Number(x.unit_price)===2000 && Number(x.bid_multiplier)===2));
     const ledger=await query('SELECT transaction_type,amount FROM wallet_transactions WHERE reference=:reference',{reference:`campaign-edit:${second.data.revisionId}`}); assert.equal(ledger.length,1); assert.equal(ledger[0].transaction_type,'campaign_reserve'); assert.equal(Number(ledger[0].amount),10.5);
+    assert.equal((await request(`/api/advertiser/campaigns/${id}`,'PATCH',{status:'active'})).response.status,200);
+    const stale=await request(`/api/ads/${id}/events`,'POST',{eventType:'impression',session:oldSession});
+    assert.equal(stale.response.status,202); assert.equal(stale.data.accepted,false);
     const lower=await send({...edit,budget:'8'}); assert.equal(lower.response.status,201,JSON.stringify(lower.data));
     assert.equal((await review(lower.data.revisionId,'approve')).response.status,200); assert.equal(await wallet(),before+2);
     const refund=await query('SELECT transaction_type,amount FROM wallet_transactions WHERE reference=:reference',{reference:`campaign-edit:${lower.data.revisionId}`}); assert.equal(refund[0].transaction_type,'refund'); assert.equal(Number(refund[0].amount),12.5);
@@ -755,5 +759,36 @@ test('campaign edits stop serving until revision-specific review, reconcile budg
   } finally {
     if(id) await deleteCampaign(id);
     for(const row of original) await query('UPDATE ad_placement_prices SET is_enabled=:enabled,is_active=:active,minimum_budget=:minimum,price_per_thousand=:price WHERE placement=:placement',{placement:row.placement,enabled:row.is_enabled,active:row.is_active,minimum:row.minimum_budget,price:row.price_per_thousand});
+  }
+});
+
+test('pending uploaded edits are private to their owner, cleaned on cancellation and on campaign deletion', async () => {
+  const fs=require('node:fs');
+  const slot=(await query("SELECT is_enabled,is_active,minimum_budget,price_per_thousand FROM ad_placement_prices WHERE placement='banner_home'"))[0];
+  await query("UPDATE ad_placement_prices SET is_enabled=1,is_active=1,minimum_budget=1,price_per_thousand=1000 WHERE placement='banner_home'");
+  let id,otherId;
+  try {
+    id=await createCampaign('banner_home','5',{assetType:'image',creativeUrl:'https://example.com/old.jpg'});
+    const other=await query("INSERT INTO users (tg_user_id,tg_chat_id,account_name,encrypted_phone,role) VALUES (76543210,76543210,'other','redacted','advertiser')"); otherId=other.insertId;
+    const otherAuth='Bearer '+signUserToken({id:otherId,role:'advertiser'});
+    const payload={campaignName:'Changed image',headline:'',placements:['banner_home'],budget:'5',startsAt:new Date(Date.now()-60000).toISOString(),endsAt:new Date(Date.now()+3600000).toISOString(),targetUrl:'https://example.com',landingMode:'direct',assetType:'image'};
+    assert.equal((await request(`/api/advertiser/campaigns/${id}/edit`,'POST',payload,otherAuth)).response.status,404);
+    async function upload() {
+      const form=new FormData(); for(const [key,value] of Object.entries(payload)) form.set(key,Array.isArray(value)?JSON.stringify(value):value);
+      form.set('creative',new Blob(['test image'],{type:'image/png'}),'ad.png');
+      const response=await fetch(base+`/api/advertiser/campaigns/${id}/edit`,{method:'POST',headers:{authorization:auth},body:form});
+      const data=await response.json(); assert.equal(response.status,201,JSON.stringify(data));
+      const profile=await request('/api/advertiser/profile'); const edit=profile.data.campaigns.find(c=>c.id===id).edit;
+      const file=path.join(__dirname,'../uploads',edit.creativeLocalPath); assert.ok(fs.existsSync(file));
+      return {data,file};
+    }
+    const first=await upload();
+    assert.equal((await request(`/api/advertiser/campaigns/${id}/edit/${first.data.revisionId}`,'DELETE',undefined,otherAuth)).response.status,404);
+    assert.equal((await request(`/api/advertiser/campaigns/${id}/edit/${first.data.revisionId}`,'DELETE')).response.status,200); assert.equal(fs.existsSync(first.file),false);
+    const second=await upload(); await deleteCampaign(id); id=null; assert.equal(fs.existsSync(second.file),false);
+  } finally {
+    if(id) await deleteCampaign(id);
+    if(otherId) await query('DELETE FROM users WHERE id=:id',{id:otherId});
+    await query("UPDATE ad_placement_prices SET is_enabled=:enabled,is_active=:active,minimum_budget=:minimum,price_per_thousand=:price WHERE placement='banner_home'",{enabled:slot.is_enabled,active:slot.is_active,minimum:slot.minimum_budget,price:slot.price_per_thousand});
   }
 });

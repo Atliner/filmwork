@@ -80,6 +80,7 @@ jobs:
           for iteration in 1 2; do mysql -h 127.0.0.1 -u root filmwork_test < database/migrations/2026-11-permanent-deletion-finance.sql; done
       - name: Verify campaign edit migration is repeatable
         run: |
+          mysql -h 127.0.0.1 -u root filmwork_test -e "ALTER TABLE ads DROP COLUMN creative_revision"
           mysql -h 127.0.0.1 -u root filmwork_test < database/migrations/2026-11-ad-campaign-edits.sql
           mysql -h 127.0.0.1 -u root filmwork_test < database/migrations/2026-11-ad-campaign-edits.sql
       - name: Verify Telegram deletion migration is repeatable
