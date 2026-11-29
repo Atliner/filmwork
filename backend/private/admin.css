@@ -769,3 +769,11 @@ table.data .muted { color: var(--muted); font-size: 10.5px; }
 .owner-ad-slot input { accent-color:#a855f7; }
 
 [data-owner-bid] input[type=range] { width:100%; accent-color:#a855f7; }
+.campaign-dates { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:12px 0 4px; }
+.campaign-date-field { min-width:0;display:grid;gap:6px; }
+.campaign-date-label { font-size:12px;font-weight:700; }
+.campaign-date-inputs { display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:8px;min-width:0; }
+.campaign-date-inputs input { min-width:0;width:100%;text-align:center;letter-spacing:.03em; }
+.campaign-timezone,.creative-dimensions { display:block;color:var(--muted);font-size:11px;line-height:1.8; }
+.campaign-timezone { margin-bottom:14px; }
+@media (max-width:620px) { .campaign-dates { grid-template-columns:minmax(0,1fr); } }

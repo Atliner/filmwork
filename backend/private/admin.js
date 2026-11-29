@@ -1753,6 +1753,7 @@
         <div class="ad-row__meta">
           <span>${esc(campaign.group === 'video' ? 'ویدیویی' : campaign.group === 'banner' ? 'بنری' : 'لینکی')} · ${esc((campaign.placements || [campaign.placement]).map((key) => adState.placements.find((p) => p.placement === key)?.label || key).join('، '))}</span>
           <span>${esc(campaign.advertiser || '')}</span>
+          <span>از ${esc(faDateTime(campaign.startsAt))} تا ${esc(faDateTime(campaign.endsAt))}</span>
           <span>${faNum(campaign.impressions || 0)} نمایش · ${faNum(campaign.clicks || 0)} کلیک</span>
           ${campaign.ownerCampaign ? '<span>بدون کسر کیف پول</span>' : `<span>${faNum(Math.round(Number(campaign.budget || 0) / 10))} تومان بودجه</span>`}
         </div>
@@ -1802,10 +1803,10 @@
           <div class="panel__body">
             <form id="owner-ad-form">
               <label class="field"><span>۱. نوع محتوای تبلیغ</span><select class="select" name="creativeType" required><option value="">نوع محتوا را انتخاب کنید</option>${[['video','ویدیو'],['image','تصویر / بنر'],['text','متن'],['link','دکمهٔ تلگرام']].filter(([type]) => data.placements.some((slot) => slot.asset === type && slot.enabled && slot.active !== false)).map(([type,label]) => `<option value="${type}">${label}</option>`).join('')}</select></label>
-              <fieldset class="owner-ad-placements"><legend>۲. جایگاه‌ها (یک یا چند مورد)</legend><p data-owner-slot-prompt>ابتدا نوع محتوا را انتخاب کنید.</p>${data.placements.filter((slot) => slot.enabled && slot.active !== false).map((slot) => `<label class="owner-ad-slot" data-owner-slot-type="${esc(slot.asset)}" hidden><input type="checkbox" name="placements" value="${esc(slot.placement)}"> <span>${esc(slot.label)}</span></label>`).join('')}</fieldset>
+              <fieldset class="owner-ad-placements"><legend>۲. جایگاه‌ها (یک یا چند مورد)</legend><p data-owner-slot-prompt>ابتدا نوع محتوا را انتخاب کنید.</p><small>اندازه‌ها برای طراحی هستند و با عرض صفحه تغییر می‌کنند؛ نسبت تصویر را رعایت کنید. نشان تبلیغ و کنترل‌ها ممکن است روی گوشه‌ها باشند.</small>${data.placements.filter((slot) => slot.enabled && slot.active !== false).map((slot) => `<label class="owner-ad-slot" data-owner-slot-type="${esc(slot.asset)}" hidden><input type="checkbox" name="placements" value="${esc(slot.placement)}"> <span>${esc(slot.label)}${slot.dimensions ? `<small class="creative-dimensions">ابعاد طراحی: ${faNum(slot.dimensions.width)} × ${faNum(slot.dimensions.height)} پیکسل</small>` : ''}</span></label>`).join('')}</fieldset>
               <div class="grid-2">
                 <label class="field"><span>نام کمپین</span><input class="input" name="campaignName" required minlength="3" maxlength="180" placeholder="مثلاً معرفی فیلم‌ورک پلاس"></label>
-                <label class="field"><span>عنوان نمایشی</span><input class="input" name="headline" required minlength="3" maxlength="180" placeholder="مثلاً فیلم‌ورک پلاس را امتحان کنید"></label>
+                <label class="field"><span>عنوان نمایشی <small data-owner-headline-note>(اختیاری)</small></span><input class="input" name="headline" minlength="3" maxlength="180" placeholder="مثلاً فیلم‌ورک پلاس را امتحان کنید"><small>در دکمهٔ تلگرام، عنوان خالی با نام کمپین جایگزین می‌شود.</small></label>
               </div>
               <div class="grid-2" data-owner-creative hidden>
                 <label class="field"><span>فایل تبلیغ (آپلود)</span><input class="input" type="file" name="creative" accept="video/mp4,video/webm,image/jpeg,image/png,image/webp"></label>
@@ -1819,10 +1820,8 @@
               <label class="field" data-owner-landing hidden><span>پس از کلیک</span><select class="select" name="landingMode"><option value="direct">مستقیم به مقصد (با ثبت کلیک)</option><option value="intermediate">صفحهٔ واسط سایت، سپس مقصد</option></select></label>
               <label class="field" data-owner-landing-fields hidden><span>متن صفحهٔ واسط (اختیاری)</span><textarea class="textarea" name="telegramPostText" maxlength="5000"></textarea></label>
               <label class="field" data-owner-telegram hidden><span>دکمهٔ ربات: شیوهٔ هدایت</span><select class="select" name="telegramClickMode"><option value="tracked">از سایت، با ثبت کلیک</option><option value="direct">مستقیم به تلگرام، بدون آمار کلیک</option></select><small>فقط برای دکمهٔ ربات؛ مقصد باید لینک t.me باشد. تعرفه به‌ازای هزار ارسال فایل است.</small></label>
-              <div class="grid-2">
-                <label class="field"><span>شروع</span><input class="input" type="datetime-local" name="startsAt"></label>
-                <label class="field"><span>پایان</span><input class="input" type="datetime-local" name="endsAt"></label>
-              </div>
+              <div class="campaign-dates">${window.CampaignDate.field('startsAt', 'شروع', false, 'input')}${window.CampaignDate.field('endsAt', 'پایان', false, 'input')}</div>
+              <small class="campaign-timezone">تاریخ شمسی و ساعت براساس منطقهٔ زمانی دستگاه شماست؛ اعداد بدون جداکننده هم پذیرفته می‌شوند. خالی یعنی زمان پیش‌فرض.</small>
               <div class="form-actions"><button class="button button--primary" type="submit">ساخت و فعال‌سازی</button></div>
             </form>
           </div></div>
@@ -2027,7 +2026,9 @@
     const intermediate = type && type !== 'link' && $('[name="landingMode"]', form).value === 'intermediate';
     $('[data-owner-landing-fields]', form).hidden = !intermediate;
     $('[name="targetUrl"]', form).required = type === 'link' || (Boolean(type) && !intermediate);
-    $('[name="headline"]', form).maxLength = type === 'link' ? 64 : 180;
+    const headline = $('[name="headline"]', form);
+    headline.maxLength = type === 'link' ? 64 : 180; headline.required = type === 'text';
+    $('[data-owner-headline-note]', form).textContent = type === 'text' ? '(الزامی)' : '(اختیاری)';
   }
   document.addEventListener('input', (event) => {
     if (event.target.matches('#owner-ad-form [name=bidMultiplier]')) $('[data-owner-bid-value]', event.target.form).textContent = `${Number(event.target.value).toLocaleString('fa-IR')}×`;
@@ -2046,6 +2047,10 @@
     submit.disabled = true;
     try {
       const body = new FormData(form);
+      const start = window.CampaignDate.read(form, 'startsAt', true), end = window.CampaignDate.read(form, 'endsAt', true);
+      if (start && end && new Date(end) <= new Date(start)) throw new Error('زمان پایان باید بعد از شروع باشد.');
+      for (const key of ['startsAtDate','startsAtTime','endsAtDate','endsAtTime']) body.delete(key);
+      if (start) body.set('startsAt', start); if (end) body.set('endsAt', end);
       body.delete('placements'); body.set('placements', JSON.stringify(selected));
       if (body.get('landingMode') !== 'intermediate') body.delete('telegramPostText');
       const response = await fetch('/api/admin/ads/campaigns', {

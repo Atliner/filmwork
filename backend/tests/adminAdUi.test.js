@@ -14,7 +14,7 @@ async function setup(view = 'adsettings') {
     {id:'owner-1',campaignName:'مالک',headline:'مالک',status:'active',ownerCampaign:true,placement:'text_home',group:'banner',assetType:'image'},
     {id:'paid-2',campaignName:'مشتری',headline:'مشتری',status:'pending',ownerCampaign:false,placement:'text_home',group:'banner',assetType:'image',budget:1000},
   ];
-  let placements=[{placement:'text_home',asset:'text',group:'banner',label:'متنی اصلی',enabled:true,active:true,cpm:50000,minBudget:50000,durationSeconds:0},{placement:'text_search',asset:'text',group:'banner',label:'متنی جستجو',enabled:true,active:true,cpm:50000,minBudget:50000,durationSeconds:0},{placement:'pre_roll',asset:'video',group:'video',label:'ویدیو',enabled:true,active:true,cpm:50000,minBudget:50000,durationSeconds:15}];
+  let placements=[{placement:'text_home',asset:'text',group:'banner',label:'متنی اصلی',enabled:true,active:true,cpm:50000,minBudget:50000,durationSeconds:0},{placement:'text_search',asset:'text',group:'banner',label:'متنی جستجو',enabled:true,active:true,cpm:50000,minBudget:50000,durationSeconds:0},{placement:'pre_roll',asset:'video',group:'video',label:'ویدیو',dimensions:{width:1920,height:1080},enabled:true,active:true,cpm:50000,minBudget:50000,durationSeconds:15}];
   w.scrollTo = () => {};
   w.fetch = async (url, options={}) => {
     requests.push({url, ...options}); let data;
@@ -33,6 +33,7 @@ async function setup(view = 'adsettings') {
     } else throw new Error(`unexpected ${url}`);
     return {ok:true,status:200,json:async()=>data};
   };
+  w.eval(fs.readFileSync(path.join(root, '../frontend/campaign-date.js'), 'utf8'));
   w.eval(script);
   const wait = async fn => {for (let i=0;i<100;i++){const value=fn();if(value)return value;await new Promise(r=>setTimeout(r,5));}throw new Error('UI did not reach expected state');};
   await wait(()=>view === 'adsettings' ? w.document.querySelector('[data-ad-tab="owner"]') : w.document.querySelector('[data-ad-delete="owner-1"]'));
@@ -79,7 +80,12 @@ test('owner selects creative type first, multiple slots and optional intermediat
   w.document.querySelector('[data-ad-tab="owner"]').click();
   const form=w.document.querySelector('#owner-ad-form');
   const type=form.querySelector('[name=creativeType]'); assert.equal(type.value,'');
+  type.value='video'; type.dispatchEvent(new w.Event('change',{bubbles:true}));
+  assert.equal(form.querySelector('[name=headline]').required,false);
+  assert.match(form.querySelector('[data-owner-slot-type=video]').textContent,/۱[,٬]۹۲۰ × ۱[,٬]۰۸۰/);
   type.value='text'; type.dispatchEvent(new w.Event('change',{bubbles:true}));
+  assert.equal(form.querySelector('[name=headline]').required,true);
+  assert.equal(form.querySelectorAll('input[type=datetime-local]').length,0);
   assert.equal(form.querySelector('[data-owner-slot-type=text]').hidden,false);
   assert.equal(form.querySelector('[data-owner-slot-type=video]').hidden,true);
   form.querySelector('[value=text_home]').checked=true; form.querySelector('[value=text_search]').checked=true;
@@ -107,4 +113,21 @@ test('placement can be switched off, on, and remain enabled after loading settin
   w.document.querySelector('[data-ad-tab="settings"]').click();
   assert.equal(w.document.querySelector('[data-slot-toggle="pre_roll"]').getAttribute('aria-checked'),'true');
   dom.window.close();
+});
+
+test('owner sends optional Shamsi dates as ISO instants without native calendar inputs', async () => {
+  const {dom,w,wait,requests}=await setup();
+  w.document.querySelector('[data-ad-tab="owner"]').click();
+  const form=w.document.querySelector('#owner-ad-form');
+  form.querySelector('[name=creativeType]').value='video';
+  form.querySelector('[name=creativeType]').dispatchEvent(new w.Event('change',{bubbles:true}));
+  form.querySelector('[value=pre_roll]').checked=true;
+  form.querySelector('[name=startsAtDate]').value='۱۴۰۵/۰۱/۰۱'; form.querySelector('[name=startsAtTime]').value='۱۴:۳۰';
+  form.querySelector('[name=endsAtDate]').value='۱۴۰۵/۰۱/۰۲'; form.querySelector('[name=endsAtTime]').value='۱۵:۰۰';
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  const req=await wait(()=>requests.find(r=>r.url==='/api/admin/ads/campaigns' && r.method==='POST'));
+  assert.equal(req.body.get('startsAt'),w.CampaignDate.toDate('1405/01/01','14:30').toISOString());
+  assert.equal(req.body.get('endsAt'),w.CampaignDate.toDate('1405/01/02','15:00').toISOString());
+  assert.equal(req.body.has('startsAtDate'),false);
+  await new Promise(resolve=>setTimeout(resolve,30)); dom.window.close();
 });

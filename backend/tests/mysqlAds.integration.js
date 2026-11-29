@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const {execFileSync} = require('node:child_process');
 const path = require('node:path');
-const {changeCampaignStatus} = require('../services/adAccounting');
+const {changeCampaignStatus, deleteCampaign} = require('../services/adAccounting');
 const { query, closePool } = require('../config/db');
 const { app } = require('../server');
 const { signUserToken, signAdminToken } = require('../lib/security');
@@ -675,4 +675,34 @@ test('admin inventory counts the same bot and manual URL fields in list and deta
     assert.equal(detail.data.counts.versions,2); assert.equal(detail.data.counts.links,9);
     assert.equal(list.data.items.find(item=>item.id===id).mediaCount,9);
   } finally { await query('DELETE FROM contents WHERE id=:id',{id:c.insertId}); }
+});
+
+test('advertiser and owner can create visual campaigns without a headline; text still requires it', async () => {
+  const original=await query(`SELECT placement,is_enabled,is_active,minimum_budget,price_per_thousand FROM ad_placement_prices WHERE placement IN ('pre_roll','banner_home','text_home','link_file_button')`);
+  const csrf='headline-test',cookie=`filmwork_admin=${signAdminToken('123456789',csrf)}`;
+  const admin=async body=>{const response=await fetch(base+'/api/admin/ads/campaigns',{method:'POST',headers:{cookie,'x-csrf-token':csrf,'content-type':'application/json'},body:JSON.stringify(body)});return {response,data:await response.json()};};
+  const created=[];
+  try {
+    await query("UPDATE ad_placement_prices SET is_enabled=1,is_active=1,minimum_budget=1,price_per_thousand=1000 WHERE placement IN ('pre_roll','banner_home','text_home','link_file_button')");
+    for (const [placement,assetType] of [['pre_roll','video'],['banner_home','image']]) {
+      const paid=await createCampaign(placement,'2',{headline:'',assetType,creativeUrl:`https://example.com/ad.${assetType==='video'?'mp4':'jpg'}`}); created.push(paid);
+      assert.equal((await query('SELECT headline FROM ads WHERE public_id=:id',{id:paid}))[0].headline,'');
+      const owner=await admin({campaignName:'owner campaign',placement,creativeUrl:`https://example.com/ad.${assetType==='video'?'mp4':'jpg'}`,targetUrl:'https://example.com'});
+      assert.equal(owner.response.status,201,JSON.stringify(owner.data)); created.push(owner.data.campaign.id);
+      assert.equal((await query('SELECT headline FROM ads WHERE public_id=:id',{id:owner.data.campaign.id}))[0].headline,'');
+    }
+    const startsAt=new Date(Date.now()+60000).toISOString(),endsAt=new Date(Date.now()+3600000).toISOString();
+    const paidText=await request('/api/advertiser/campaigns','POST',{placement:'text_home',campaignName:'campaign',headline:'',budget:'2',startsAt,endsAt,targetUrl:'https://example.com'});
+    assert.equal(paidText.response.status,422);
+    const ownerText=await admin({placement:'text_home',campaignName:'owner campaign',headline:'',targetUrl:'https://example.com'});
+    assert.equal(ownerText.response.status,422);
+    const link=await createCampaign('link_file_button','2',{headline:'',telegramClickMode:'direct'}); created.push(link);
+    assert.equal((await query('SELECT headline FROM ads WHERE public_id=:id',{id:link}))[0].headline,'Test campaign');
+    const config=await request('/api/config','GET',undefined,'');
+    assert.deepEqual(config.data.placementPrices.find(p=>p.placement==='pre_roll').dimensions,{width:1920,height:1080});
+    assert.deepEqual(config.data.placementPrices.find(p=>p.placement==='banner_home').dimensions,{width:1200,height:200});
+  } finally {
+    for(const id of created) await deleteCampaign(id);
+    for(const row of original) await query('UPDATE ad_placement_prices SET is_enabled=:enabled,is_active=:active,minimum_budget=:minimum,price_per_thousand=:price WHERE placement=:placement',{placement:row.placement,enabled:row.is_enabled,active:row.is_active,minimum:row.minimum_budget,price:row.price_per_thousand});
+  }
 });

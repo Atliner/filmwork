@@ -12,7 +12,8 @@ async function boot({ profileError = false } = {}) {
   const w = dom.window, requests = []; w.scrollTo = () => {}; w.confirm = () => true;
   w.localStorage.setItem('filmwork_session', 'test-token');
   const placements = [
-    { placement:'pre_roll',group:'video',asset:'video',label:'پیش از پخش',cpm:50000,currency:'IRR' },
+    { placement:'pre_roll',group:'video',asset:'video',label:'پیش از پخش',dimensions:{width:1920,height:1080},cpm:50000,currency:'IRR' },
+    { placement:'banner_home',group:'banner',asset:'image',label:'بنر اصلی',dimensions:{width:1200,height:200},cpm:50000,currency:'IRR' },
     { placement:'text_home',group:'banner',asset:'text',label:'متنی صفحه اصلی',cpm:50000,currency:'IRR' },
     { placement:'text_search',group:'banner',asset:'text',label:'متنی جستجو',cpm:40000,currency:'IRR' },
     { placement:'link_file_button',group:'link',asset:'link',label:'دکمه ربات',cpm:50000,currency:'IRR' },
@@ -29,6 +30,7 @@ async function boot({ profileError = false } = {}) {
     else throw Error('Unexpected '+url);
     return {ok:true,status:200,json:async () => data};
   };
+  w.eval(fs.readFileSync(path.join(root, 'frontend/campaign-date.js'), 'utf8'));
   w.eval(script);
   async function wait(fn) { for (let i=0;i<100;i++) { const value = fn(); if (value) return value; await new Promise(r=>setTimeout(r,5)); } throw Error('UI not ready'); }
   await wait(() => profileError ? w.document.body.textContent.includes('شناسه پیگیری') : w.document.querySelector('#campaign-form'));
@@ -43,8 +45,14 @@ test('advertiser chooses text without a creative URL and can delete their campai
   assert.equal(w.document.querySelector('[data-slot-type="video"]').hidden, true);
   assert.equal(w.document.querySelector('[data-creative-field]').hidden, true);
   assert.equal(w.document.querySelector('[name="creativeUrl"]').required, false);
+  assert.equal(w.document.querySelector('[name="headline"]').required, true);
+  assert.equal(w.document.querySelectorAll('input[type=datetime-local]').length,0);
+  assert.match(w.document.querySelector('[name=startsAtDate]').value,/^14/);
   const bid=w.document.querySelector('[name="bidMultiplier"]'); assert.equal(bid.type,'range'); assert.equal(bid.min,'1'); assert.equal(bid.max,'4');
   bid.value='2.5'; bid.dispatchEvent(new w.Event('input',{bubbles:true})); assert.match(w.document.querySelector('[data-bid-value]').textContent,/۲٫۵/);
+  type.value='image'; type.dispatchEvent(new w.Event('change',{bubbles:true}));
+  assert.equal(w.document.querySelector('[name=headline]').required,false);
+  assert.match(w.document.querySelector('[data-slot-type=image]').textContent,/۱٬۲۰۰ × ۲۰۰/);
   type.value = 'link'; type.dispatchEvent(new w.Event('change', {bubbles:true}));
   assert.equal(w.document.querySelector('[data-telegram-mode]').hidden, false);
   assert.equal(w.document.querySelector('[data-bid-field]').hidden, true);
@@ -77,7 +85,27 @@ test('one form submits multiple compatible placements and a single shared budget
   form.querySelector('[name=bidMultiplier]').value='2.25'; form.querySelector('[name=budget]').value='100000'; form.querySelector('[name=telegramPostText]').value='صفحهٔ واسط';
   form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
   const req = await wait(()=>requests.find(r=>r.url==='/api/advertiser/campaigns' && r.options.method==='POST'));
-  const body=JSON.parse(req.options.body); assert.deepEqual(body.placements,['text_home','text_search']);
+  const body=JSON.parse(req.options.body); assert.ok(!Number.isNaN(Date.parse(body.startsAt))); assert.ok(!Number.isNaN(Date.parse(body.endsAt))); assert.deepEqual(body.placements,['text_home','text_search']);
   assert.equal(body.budget,'100000'); assert.equal(body.bidMultiplier,'2.25'); assert.equal(body.landingMode,'intermediate'); assert.equal(body.telegramPostText,'صفحهٔ واسط');
+  await new Promise(resolve=>setTimeout(resolve,30)); dom.window.close();
+});
+
+test('Shamsi campaign inputs validate before sending and preserve the local instant', async () => {
+  const {dom,w,wait,requests} = await boot();
+  const form=w.document.querySelector('#campaign-form'), type=form.querySelector('[name=creativeType]');
+  type.value='image'; type.dispatchEvent(new w.Event('change',{bubbles:true}));
+  form.querySelector('[value=banner_home]').checked=true;
+  form.querySelector('[name=startsAtDate]').value='۱۴۰۴/۱۲/۳۰'; form.querySelector('[name=startsAtTime]').value='۱۴۳۰';
+  form.querySelector('[name=endsAtDate]').value='۱۴۰۵۰۱۰۲'; form.querySelector('[name=endsAtTime]').value='۱۶۰۰';
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  await new Promise(resolve=>setTimeout(resolve,10));
+  assert.equal(requests.some(r=>r.url==='/api/advertiser/campaigns' && r.options.method==='POST'),false);
+  form.querySelector('[name=startsAtDate]').value='۱۴۰۵۰۱۰۱';
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  const req=await wait(()=>requests.find(r=>r.url==='/api/advertiser/campaigns' && r.options.method==='POST'));
+  const payload=JSON.parse(req.options.body);
+  assert.equal(payload.startsAt,w.CampaignDate.toDate('۱۴۰۵/۰۱/۰۱','۱۴:۳۰').toISOString());
+  assert.equal(payload.endsAt,w.CampaignDate.toDate('۱۴۰۵/۰۱/۰۲','۱۶:۰۰').toISOString());
+  assert.equal('startsAtDate' in payload,false);
   await new Promise(resolve=>setTimeout(resolve,30)); dom.window.close();
 });

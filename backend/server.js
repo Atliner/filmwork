@@ -70,6 +70,7 @@ const {
 } = require('./middleware/auth');
 const { deliverMedia } = require('./services/mediaDelivery');
 const { deliverManual } = require('./services/manualDelivery');
+const { normalizeAdHeadline } = require('./lib/adHeadline');
 const mediaAdmin = require('./services/mediaAdmin');
 const { processDeletions } = require('./services/telegramDeletion');
 const { checkDownloadAllowance } = require('./services/downloadPolicy');
@@ -425,7 +426,8 @@ app.get('/api/config', asyncRoute(async (_req, res) => {
       placement: price.placement,
       asset: adSettingsLib.placementMeta(price.placement)?.asset,
       group: price.slot_group || 'video',
-      label: price.display_name_fa,
+      label: adSettingsLib.placementLabel(price.placement, price.display_name_fa),
+      dimensions: adSettingsLib.placementMeta(price.placement)?.dimensions || null,
       cpm: Number(price.price_per_thousand),
       minimumBudget: Number(price.minimum_budget),
       durationSeconds: Number(price.default_duration_seconds || 0),
@@ -1337,7 +1339,7 @@ app.post(
       const placement = placements[0];
       const adPolicy = adSettingsLib.adPolicy(await adPlatform.readSettings().catch(() => ({ ...adSettingsLib.DEFAULTS })));
       const campaignName = asString(req.body?.campaignName, 'نام کمپین', { min: 3, max: 180 });
-      const headline = asString(req.body?.headline, 'عنوان تبلیغ', { min: 3, max: 180 });
+      const headline = normalizeAdHeadline(req.body?.headline, adSettingsLib.placementMeta(placement).asset, campaignName);
       const body = asString(req.body?.body, 'متن تبلیغ', { max: 1000, optional: true });
       const budget = String(req.body?.budget ?? '').trim();
       const budgetCents = moneyCents(budget);

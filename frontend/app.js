@@ -144,6 +144,11 @@
     }
   }
 
+  function formatDateTime(value) {
+    if (!value) return '—';
+    try { return new Intl.DateTimeFormat('fa-IR', { dateStyle:'medium', timeStyle:'short' }).format(new Date(value)); } catch { return '—'; }
+  }
+
   function apiErrorMessage(error) {
     const message = error?.message || 'ارتباط با سرور برقرار نشد.';
     return error?.requestId ? `${message} (شناسه پیگیری: ${error.requestId})` : message;
@@ -1156,7 +1161,8 @@
       if (!ad || version !== state.routeVersion || !host) return;
       const image = !placement.startsWith('text_') && safeUrl(ad.creativeUrl);
       if (!placement.startsWith('text_') && !image) return;
-      host.innerHTML = `<a class="page-ad ${image ? 'page-ad--banner' : 'page-ad--text'}" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener noreferrer" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span class="page-ad-label">تبلیغ</span>${image ? `<img src="${image}" loading="lazy" alt="">` : ''}<span class="page-ad-copy"><strong>${escapeHtml(ad.headline)}</strong>${ad.body ? `<span>${escapeHtml(ad.body)}</span>` : ''}</span><b aria-hidden="true">↗</b></a>`;
+      const content = image ? `<img src="${image}" loading="lazy" alt="${escapeHtml(ad.headline || 'بنر تبلیغاتی')}">` : `<span class="page-ad-copy"><strong>${escapeHtml(ad.headline)}</strong>${ad.body ? `<span>${escapeHtml(ad.body)}</span>` : ''}</span><b aria-hidden="true">↗</b>`;
+      host.innerHTML = `<a class="page-ad ${image ? 'page-ad--banner' : 'page-ad--text'}" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener noreferrer" aria-label="${escapeHtml(ad.headline || 'مشاهده تبلیغ')}" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span class="page-ad-label">تبلیغ</span>${content}</a>`;
       pageAdCleanups.push(observeAdImpression(ad, image ? $('img', host) : $('a', host)));
     } catch { /* Content remains usable when the ad server is unavailable. */ }
   }
@@ -1193,7 +1199,7 @@
       const media = ad.assetType === 'video'
         ? `<video class="player-ad-video" src="${safeUrl(ad.creativeUrl)}" playsinline controls></video>`
         : `<img class="player-ad-image" src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline)}">`;
-      host.innerHTML = `<div class="player-ad-stage" role="region" aria-label="تبلیغ"><span class="player-ad-label">تبلیغ</span>${media}<a class="player-ad-link" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">${escapeHtml(ad.headline)} ↗</a><button class="player-ad-skip" type="button" disabled>رد کردن</button></div>`;
+      host.innerHTML = `<div class="player-ad-stage" role="region" aria-label="تبلیغ"><span class="player-ad-label">تبلیغ</span>${media}<a class="player-ad-link" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">${escapeHtml(ad.headline || 'مشاهده تبلیغ')} ↗</a><button class="player-ad-skip" type="button" disabled>رد کردن</button></div>`;
       const creative = $('.player-ad-video', host);
       const image = $('.player-ad-image', host);
       const skip = $('.player-ad-skip', host);
@@ -1258,9 +1264,7 @@
       const media = ad.assetType === 'video'
         ? `<video src="${safeUrl(ad.creativeUrl)}" muted autoplay playsinline loop></video>`
         : `<img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline)}">`;
-      host.innerHTML = placement === 'banner_pause'
-        ? `<a class="pause-ad-card" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span>تبلیغ</span>${media}<strong>${escapeHtml(ad.headline)}</strong></a>`
-        : `<a class="timed-banner" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">${media}<div><small>پیشنهاد ویژه</small><strong>${escapeHtml(ad.headline)}</strong><p>${escapeHtml(ad.body || '')}</p></div><b>مشاهده</b></a>`;
+      host.innerHTML = `<a class="full-ad-banner ${placement === 'banner_pause' ? 'pause-ad-card' : ''}" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" aria-label="${escapeHtml(ad.headline || 'مشاهده تبلیغ')}" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span>تبلیغ</span>${media}</a>`;
       host._adCleanup = observeAdImpression(ad, $('video, img', host));
       player.cleanup.push(() => clearAdSlot(host));
     } catch {
@@ -1329,7 +1333,7 @@
     const typeLabels = { video:'ویدیو', image:'تصویر / بنر', text:'متن', link:'دکمهٔ زیر فایل تلگرام' };
     const availableTypes = [...new Set(prices.map((price) => price.asset))];
     const typeOptions = availableTypes.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabels[type] || type)}</option>`).join('');
-    const priceCards = prices.map((price) => `<label class="price-card" data-slot-type="${escapeHtml(price.asset)}" hidden><input type="checkbox" name="placements" value="${escapeHtml(price.placement)}"><strong>${escapeHtml(price.label)}</strong><span>تعرفهٔ پایه: ${formatMoney(price.cpm, price.currency)} / ${price.group === 'link' ? 'هزار ارسال فایل' : 'هزار نمایش'}</span></label>`).join('');
+    const priceCards = prices.map((price) => `<label class="price-card" data-slot-type="${escapeHtml(price.asset)}" hidden><input type="checkbox" name="placements" value="${escapeHtml(price.placement)}"><strong>${escapeHtml(price.label)}</strong><span>تعرفهٔ پایه: ${formatMoney(price.cpm, price.currency)} / ${price.group === 'link' ? 'هزار ارسال فایل' : 'هزار نمایش'}</span>${price.dimensions ? `<small class="creative-dimensions">ابعاد طراحی: ${formatNumber(price.dimensions.width)} × ${formatNumber(price.dimensions.height)} پیکسل</small>` : ''}</label>`).join('');
     const statusLabels = { active: 'فعال', paused: 'متوقف', pending: 'در بررسی', rejected: 'ردشده', completed: 'پایان‌یافته', cancelled: 'لغوشده' };
     const campaigns = data.campaigns.length ? data.campaigns.map((campaign) => {
       const percent = campaign.budget > 0 ? Math.min(100, (campaign.spent / campaign.budget) * 100) : 0;
@@ -1337,7 +1341,7 @@
         <div class="campaign-creative">${campaign.creativeUrl ? (campaign.assetType === 'video' ? `<video src="${safeUrl(campaign.creativeUrl)}" muted preload="metadata"></video>` : `<img src="${safeUrl(campaign.creativeUrl)}" alt="">`) : '<span>AD</span>'}<i class="status-dot status-${escapeHtml(campaign.status)}"></i></div>
         <div class="campaign-main"><div class="campaign-title"><div><h3>${escapeHtml(campaign.name)}</h3><p>${escapeHtml(campaign.headline)}</p></div><span class="status-pill status-${escapeHtml(campaign.status)}">${escapeHtml(statusLabels[campaign.status] || campaign.status)}</span></div>
           <p class="muted">جایگاه‌ها: ${escapeHtml((campaign.placements || [campaign.placement]).map((key) => prices.find((price) => price.placement === key)?.label || key).join('، '))}</p><div class="campaign-metrics"><span><b>${formatNumber(campaign.impressions)}</b> نمایش</span><span>${campaign.placement === 'link_file_button' && campaign.telegramClickMode === 'direct' ? 'کلیک مستقیم قابل ثبت نیست' : `<b>${formatNumber(campaign.clicks)}</b> کلیک`}</span><span><b>${formatNumber(campaign.completes)}</b> پایان</span><span><b>${formatNumber(campaign.skips)}</b> رد</span><span><b>${formatMoney(campaign.spent)}</b> هزینه</span></div>
-          <div class="budget-progress"><i><b style="width:${percent.toFixed(1)}%"></b></i><small>${formatNumber(percent.toFixed(0))}٪ بودجه · تا ${formatDate(campaign.endsAt)}</small></div>
+          <div class="budget-progress"><i><b style="width:${percent.toFixed(1)}%"></b></i><small>${formatNumber(percent.toFixed(0))}٪ بودجه · ${formatDateTime(campaign.startsAt)} تا ${formatDateTime(campaign.endsAt)}</small></div>
         </div>
         ${['active', 'paused'].includes(campaign.status) ? `<button type="button" class="campaign-toggle" data-campaign-status="${campaign.status === 'active' ? 'paused' : 'active'}" data-campaign-id="${escapeHtml(campaign.id)}">${campaign.status === 'active' ? 'توقف' : 'ادامه'}</button>` : ''}
         <button type="button" class="campaign-toggle campaign-delete" data-campaign-delete="${escapeHtml(campaign.id)}">حذف کمپین</button>
@@ -1361,9 +1365,9 @@
         <section class="surface-panel campaigns-panel"><h2>کمپین‌های من</h2><div class="campaign-list">${campaigns}</div></section>
         <section class="surface-panel" id="new-campaign"><h2>ساخت کمپین</h2><form id="campaign-form">
           <label class="form-field"><span>۱. نوع محتوای تبلیغ</span><select class="form-select" name="creativeType" required><option value="">نوع محتوا را انتخاب کنید</option>${typeOptions}</select></label>
-          <fieldset class="campaign-placements"><legend>۲. جایگاه‌های نمایش</legend><p data-slot-prompt>ابتدا نوع محتوا را انتخاب کنید.</p><div class="price-cards">${priceCards}</div><small>می‌توانید چند جایگاه انتخاب کنید؛ بودجه بین آن‌ها مشترک است.</small></fieldset>
+          <fieldset class="campaign-placements"><legend>۲. جایگاه‌های نمایش</legend><p data-slot-prompt>ابتدا نوع محتوا را انتخاب کنید.</p><div class="price-cards">${priceCards}</div><small>می‌توانید چند جایگاه انتخاب کنید؛ بودجه بین آن‌ها مشترک است. اندازه‌ها کادر طراحی‌اند و با عرض صفحه تغییر می‌کنند. نسبت را رعایت کنید؛ نشان تبلیغ و کنترل‌های پلیر ممکن است روی گوشه‌ها باشند.</small></fieldset>
           <label class="form-field"><span>نام داخلی کمپین</span><input class="form-input" name="campaignName" minlength="3" maxlength="180" required></label>
-          <label class="form-field"><span>عنوان قابل نمایش</span><input class="form-input" name="headline" minlength="3" maxlength="180" required></label>
+          <label class="form-field"><span>عنوان قابل نمایش <small data-headline-note>(اختیاری)</small></span><input class="form-input" name="headline" minlength="3" maxlength="180"><small>برای دکمهٔ تلگرام، اگر خالی بماند نام کمپین استفاده می‌شود.</small></label>
           <label class="form-field"><span>توضیح کوتاه</span><textarea class="form-textarea" name="body" maxlength="1000"></textarea></label>
           <label class="form-field"><span>بودجهٔ مشترک (ریال)</span><input class="form-input" name="budget" type="number" min="1" required><small>مبلغ یک‌بار رزرو می‌شود؛ حداقل بودجه باید حداقل به اندازهٔ بالاترین حداقل جایگاه‌های انتخابی باشد.</small></label>
           <label class="form-field" data-creative-field><span>نشانی HTTPS فایل تبلیغ</span><input class="form-input" name="creativeUrl" type="url" inputmode="url" required placeholder="https://cdn.example.com/ad.mp4"></label>
@@ -1371,7 +1375,7 @@
           <label class="form-field"><span>نشانی مقصد</span><input class="form-input" name="targetUrl" type="url" inputmode="url" placeholder="https://…"></label>
           <label class="form-field" data-landing-mode hidden><span>پس از کلیک</span><select class="form-select" name="landingMode"><option value="direct">مستقیم به مقصد (با ثبت کلیک)</option><option value="intermediate">صفحهٔ واسط سایت، سپس مقصد</option></select></label>
           <label class="form-field" data-telegram-mode hidden><span>شیوهٔ باز شدن دکمهٔ ربات</span><select class="form-select" name="telegramClickMode"><option value="tracked">از طریق سایت · با ثبت کلیک</option><option value="direct">مستقیم به تلگرام · بدون آمار کلیک</option></select><small>نشانی مقصد باید لینک کانال یا ربات در t.me باشد. هزینه بر اساس هر هزار ارسال فایل است و ضریب ندارد.</small></label>
-          <div class="form-grid"><label class="form-field"><span>شروع</span><input class="form-input" name="startsAt" type="datetime-local" required></label><label class="form-field"><span>پایان</span><input class="form-input" name="endsAt" type="datetime-local" required></label></div>
+          <div class="campaign-dates">${window.CampaignDate.field('startsAt', 'شروع', true, 'form-input')}${window.CampaignDate.field('endsAt', 'پایان', true, 'form-input')}</div><small class="campaign-timezone">تاریخ شمسی و ساعت براساس منطقهٔ زمانی دستگاه شماست؛ می‌توانید اعداد را بدون جداکننده وارد کنید.</small>
           <div data-landing-fields hidden><label class="form-field"><span>متن صفحهٔ واسط (اختیاری)</span><textarea class="form-textarea" name="telegramPostText" maxlength="5000"></textarea></label>
           <div class="form-grid"><label class="form-field"><span>عنوان دکمهٔ اضافی (اختیاری)</span><input class="form-input" name="buttonText" maxlength="60" placeholder="مشاهده پیشنهاد"></label><label class="form-field"><span>نشانی دکمه</span><input class="form-input" name="buttonUrl" type="url" inputmode="url" placeholder="https://…"></label></div></div>
           <button class="primary-button" type="submit" style="width:100%">رزرو بودجه و ارسال برای بررسی</button>
@@ -1400,18 +1404,17 @@
     const intermediate = type && type !== 'link' && $('[name="landingMode"]', form).value === 'intermediate';
     $('[data-landing-fields]', form).hidden = !intermediate;
     $('[name="targetUrl"]', form).required = type === 'link' || (Boolean(type) && !intermediate);
-    $('[name="headline"]', form).maxLength = type === 'link' ? 64 : 180;
+    const headline = $('[name="headline"]', form);
+    headline.maxLength = type === 'link' ? 64 : 180; headline.required = type === 'text';
+    $('[data-headline-note]', form).textContent = type === 'text' ? '(الزامی)' : '(اختیاری)';
   }
 
   function setCampaignDateDefaults() {
-    const start = $('#campaign-form [name="startsAt"]');
-    const end = $('#campaign-form [name="endsAt"]');
-    if (!start || !end) return;
-    const toLocal = (date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const form = $('#campaign-form');
+    if (!form) return;
     const now = new Date(Date.now() + 15 * 60000);
-    const week = new Date(now.getTime() + 7 * 86400_000);
-    start.value = toLocal(now);
-    end.value = toLocal(week);
+    window.CampaignDate.set(form, 'startsAt', now);
+    window.CampaignDate.set(form, 'endsAt', new Date(now.getTime() + 7 * 86400_000));
   }
 
   async function route() {
@@ -1594,7 +1597,7 @@
       ? `<video id="preroll-video" src="${safeUrl(ad.creativeUrl)}" autoplay playsinline muted></video>`
       : `<img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline)}">`;
     let seconds = Math.max(0, Number(ad.skipAfterSeconds || 0));
-    openModal(`${modalHeader('پیام حامی Vizosten')}<div class="ad-stage"><span class="ad-label">تبلیغ</span>${media}<button class="ad-skip" id="skip-ad" type="button" ${seconds ? 'disabled' : ''}>${seconds ? `رد کردن · ${formatNumber(seconds)}` : 'رد کردن تبلیغ'}</button></div><div class="ad-copy"><h3>${escapeHtml(ad.headline)}</h3><p>${escapeHtml(ad.body || '')}</p><a class="text-button" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">مشاهده آگهی</a></div>`, { locked: true });
+    openModal(`${modalHeader('پیام حامی Vizosten')}<div class="ad-stage"><span class="ad-label">تبلیغ</span>${media}<button class="ad-skip" id="skip-ad" type="button" ${seconds ? 'disabled' : ''}>${seconds ? `رد کردن · ${formatNumber(seconds)}` : 'رد کردن تبلیغ'}</button></div><div class="ad-copy">${ad.headline ? `<h3>${escapeHtml(ad.headline)}</h3>` : ''}<p>${escapeHtml(ad.body || '')}</p><a class="text-button" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">مشاهده آگهی</a></div>`, { locked: true });
     const stopObserving = observeAdImpression(ad, $('.ad-stage video, .ad-stage img', modalRoot));
     state.modalAdCleanup = stopObserving;
     const skip = $('#skip-ad');
@@ -1625,7 +1628,7 @@
     try {
       const { ad } = await api('/ads/serve?placement=banner_download');
       if (!ad || !host.isConnected || !safeUrl(ad.creativeUrl)) return;
-      host.innerHTML = `<a class="timed-banner" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline)}"><div><small>تبلیغ</small><strong>${escapeHtml(ad.headline)}</strong><p>${escapeHtml(ad.body || '')}</p></div><b>مشاهده</b></a>`;
+      host.innerHTML = `<a class="full-ad-banner download-ad-banner" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" aria-label="${escapeHtml(ad.headline || 'مشاهده تبلیغ')}" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span>تبلیغ</span><img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline || 'بنر تبلیغاتی')}"></a>`;
       const cleanup = observeAdImpression(ad, $('img', host));
       const timer = setTimeout(() => { cleanup(); if (host.isConnected) host.replaceChildren(); }, Math.max(1, Number(ad.durationSeconds) || 8) * 1000);
       state.modalAdCleanup = () => { clearTimeout(timer); cleanup(); };
@@ -1728,11 +1731,18 @@
       : [];
     delete values.buttonText;
     delete values.buttonUrl;
+    let startsAt, endsAt;
+    try {
+      startsAt = window.CampaignDate.read(form, 'startsAt', false);
+      endsAt = window.CampaignDate.read(form, 'endsAt', false);
+      if (new Date(endsAt) <= new Date(startsAt)) throw new Error('زمان پایان باید بعد از شروع باشد.');
+    } catch (error) { toast(error.message, 'error'); return; }
+    delete values.startsAtDate; delete values.startsAtTime; delete values.endsAtDate; delete values.endsAtTime;
     const payload = {
       ...values,
       placements,
-      startsAt: new Date(values.startsAt).toISOString(),
-      endsAt: new Date(values.endsAt).toISOString(),
+      startsAt,
+      endsAt,
       telegramButtons: interactiveButtons,
       skipAfterSeconds: placements.includes('pre_roll') ? 5 : 0,
     };

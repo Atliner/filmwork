@@ -45,6 +45,7 @@ async function setup({ ad = null, midAd = null, downloadAd = null, downloadVideo
     else throw new Error(`Unexpected URL ${url}`);
     return { ok: true, json: async () => data };
   };
+  w.eval(fs.readFileSync(path.join(root, 'frontend/campaign-date.js'), 'utf8'));
   w.eval(script);
   const selector = native ? '#native-player-open' : '#video';
   for (let i = 0; i < 30 && !w.document.querySelector(selector); i++) await delay();

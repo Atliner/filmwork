@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { query, withTransaction } = require('../config/db');
 const { AppError, assert } = require('../lib/errors');
+const { normalizeAdHeadline } = require('../lib/adHeadline');
 const {
   PLACEMENTS,
   GROUPS,
@@ -16,6 +17,7 @@ const {
   mergeSettings,
   adPolicy,
   placementMeta,
+  placementLabel,
   placementGroup,
   buildSettingsUpdate,
 } = require('./adSettings');
@@ -52,7 +54,8 @@ async function readPlacements() {
     return {
       placement: meta.placement,
       group: row.slot_group || meta.group,
-      label: row.display_name_fa || meta.label,
+      label: placementLabel(meta.placement, row.display_name_fa),
+      dimensions: meta.dimensions || null,
       asset: meta.asset,
       order: Number(row.display_order || meta.order),
       enabled: row.is_enabled === undefined ? false : Boolean(row.is_enabled),
@@ -214,7 +217,7 @@ async function createOwnerCampaign(payload) {
   const placement = placements[0], meta = placementMeta(placement);
   const bid = normalizeBid(payload.bidMultiplier, placement, policy.maxPriorityMultiplier);
   const campaignName = asString(payload.campaignName, 'نام کمپین', { min:3, max:180 });
-  const headline = asString(payload.headline, 'عنوان تبلیغ', { min:3, max:180 });
+  const headline = normalizeAdHeadline(payload.headline, meta.asset, campaignName);
   const body = asString(payload.body, 'متن تبلیغ', { max:1000, optional:true });
   let targetUrl = asHttpUrl(payload.targetUrl, 'نشانی مقصد', { optional:placement !== 'link_file_button' });
   const clickMode = placement === 'link_file_button' ? asEnum(payload.telegramClickMode || 'tracked', 'شیوهٔ هدایت', ['tracked','direct']) : 'tracked';

@@ -942,3 +942,20 @@
 #pause-ad-slot .pause-ad-card span { position:static; flex:none; font-size:9px; }
 #pause-ad-slot .pause-ad-card strong { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:11px; }
 [data-bid-field] input[type=range] { width:100%; accent-color:#a855f7; }
+
+/* Ad dimensions are design canvases; the whole 6:1 banner scales without crop. */
+.page-ad--banner,.full-ad-banner { position:relative;display:block;width:100%;aspect-ratio:6/1;overflow:hidden;padding:0;border:1px solid var(--hairline);border-radius:12px;background:#111;text-decoration:none; }
+.page-ad--banner img,.full-ad-banner img,.full-ad-banner video { display:block;width:100%;height:100%;object-fit:contain;border-radius:0; }
+.page-ad--banner .page-ad-label,.full-ad-banner > span { position:absolute;top:3px;left:4px;z-index:1;padding:2px 5px;border-radius:4px;background:rgba(0,0,0,.75);color:#fff;font-size:9px;line-height:1.3; }
+#pause-ad-slot .pause-ad-card { position:relative;display:block;width:min(100%,288px);height:auto;max-height:48px;aspect-ratio:6/1;padding:0;border-radius:8px;margin-inline:auto; }
+#pause-ad-slot .pause-ad-card img { width:100%;height:100%;object-fit:contain; }
+#pause-ad-slot .pause-ad-card span { position:absolute;top:2px;left:3px;font-size:8px; }
+.ad-stage video,.ad-stage img { object-fit:contain; }
+.campaign-dates { display:grid;grid-template-columns:minmax(0,1fr);gap:12px;margin:12px 0 4px; }
+.campaign-date-field { min-width:0;display:grid;gap:6px; }
+.campaign-date-label { font-size:12px;font-weight:700; }
+.campaign-date-inputs { display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:8px;min-width:0; }
+.campaign-date-inputs input { min-width:0;width:100%;text-align:center;letter-spacing:.03em; }
+.campaign-timezone,.creative-dimensions { display:block;color:var(--muted);font-size:11px;line-height:1.8; }
+.campaign-timezone { margin-bottom:14px; }
+.campaign-placements .price-card input { grid-row:1 / 4; }
