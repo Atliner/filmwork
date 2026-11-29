@@ -1330,6 +1330,7 @@
     const data = await api('/advertiser/profile');
     if (version !== state.routeVersion) return;
     const prices = state.config.placementPrices || [];
+    state.advertiserCampaigns = data.campaigns;
     const typeLabels = { video:'ویدیو', image:'تصویر / بنر', text:'متن', link:'دکمهٔ زیر فایل تلگرام' };
     const availableTypes = [...new Set(prices.map((price) => price.asset))];
     const typeOptions = availableTypes.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabels[type] || type)}</option>`).join('');
@@ -1340,10 +1341,14 @@
       return `<article class="campaign-card">
         <div class="campaign-creative">${campaign.creativeUrl ? (campaign.assetType === 'video' ? `<video src="${safeUrl(campaign.creativeUrl)}" muted preload="metadata"></video>` : `<img src="${safeUrl(campaign.creativeUrl)}" alt="">`) : '<span>AD</span>'}<i class="status-dot status-${escapeHtml(campaign.status)}"></i></div>
         <div class="campaign-main"><div class="campaign-title"><div><h3>${escapeHtml(campaign.name)}</h3><p>${escapeHtml(campaign.headline)}</p></div><span class="status-pill status-${escapeHtml(campaign.status)}">${escapeHtml(statusLabels[campaign.status] || campaign.status)}</span></div>
+          ${campaign.edit ? '<p class="muted">ویرایش در انتظار تأیید است؛ کمپین تا بررسی متوقف می‌ماند.</p>' : ''}
+          ${campaign.reviewNote ? `<p class="muted">${escapeHtml(campaign.reviewNote)}</p>` : ''}
           <p class="muted">جایگاه‌ها: ${escapeHtml((campaign.placements || [campaign.placement]).map((key) => prices.find((price) => price.placement === key)?.label || key).join('، '))}</p><div class="campaign-metrics"><span><b>${formatNumber(campaign.impressions)}</b> نمایش</span><span>${campaign.placement === 'link_file_button' && campaign.telegramClickMode === 'direct' ? 'کلیک مستقیم قابل ثبت نیست' : `<b>${formatNumber(campaign.clicks)}</b> کلیک`}</span><span><b>${formatNumber(campaign.completes)}</b> پایان</span><span><b>${formatNumber(campaign.skips)}</b> رد</span><span><b>${formatMoney(campaign.spent)}</b> هزینه</span></div>
           <div class="budget-progress"><i><b style="width:${percent.toFixed(1)}%"></b></i><small>${formatNumber(percent.toFixed(0))}٪ بودجه · ${formatDateTime(campaign.startsAt)} تا ${formatDateTime(campaign.endsAt)}</small></div>
         </div>
-        ${['active', 'paused'].includes(campaign.status) ? `<button type="button" class="campaign-toggle" data-campaign-status="${campaign.status === 'active' ? 'paused' : 'active'}" data-campaign-id="${escapeHtml(campaign.id)}">${campaign.status === 'active' ? 'توقف' : 'ادامه'}</button>` : ''}
+        ${['active', 'paused'].includes(campaign.status) && !campaign.edit ? `<button type="button" class="campaign-toggle" data-campaign-status="${campaign.status === 'active' ? 'paused' : 'active'}" data-campaign-id="${escapeHtml(campaign.id)}">${campaign.status === 'active' ? 'توقف' : 'ادامه'}</button>` : ''}
+        ${['active','paused','pending'].includes(campaign.status) && !campaign.edit ? `<button type="button" class="campaign-toggle" data-campaign-edit="${escapeHtml(campaign.id)}">ویرایش</button>` : ''}
+        ${campaign.edit ? `<button type="button" class="campaign-toggle" data-edit-cancel="${escapeHtml(campaign.id)}" data-revision="${escapeHtml(campaign.edit.revisionId)}">لغو درخواست ویرایش</button>` : ''}
         <button type="button" class="campaign-toggle campaign-delete" data-campaign-delete="${escapeHtml(campaign.id)}">حذف کمپین</button>
       </article>`;
     }).join('') : '<p style="color:#71717a;font-size:12px">هنوز کمپینی ساخته نشده است.</p>';
@@ -1363,27 +1368,30 @@
       </div>
       <div class="hub-layout">
         <section class="surface-panel campaigns-panel"><h2>کمپین‌های من</h2><div class="campaign-list">${campaigns}</div></section>
-        <section class="surface-panel" id="new-campaign"><h2>ساخت کمپین</h2><form id="campaign-form">
+        <section class="surface-panel" id="new-campaign"><h2 data-campaign-form-title>ساخت کمپین</h2><p class="muted" data-edit-help hidden>ارسال ویرایش پخش را متوقف می‌کند. تغییر بودجه و تعرفه‌های روز هنگام تأیید اعمال می‌شود؛ پس از تأیید، کمپین باید دوباره فعال شود.</p><form id="campaign-form">
           <label class="form-field"><span>۱. نوع محتوای تبلیغ</span><select class="form-select" name="creativeType" required><option value="">نوع محتوا را انتخاب کنید</option>${typeOptions}</select></label>
           <fieldset class="campaign-placements"><legend>۲. جایگاه‌های نمایش</legend><p data-slot-prompt>ابتدا نوع محتوا را انتخاب کنید.</p><div class="price-cards">${priceCards}</div><small>می‌توانید چند جایگاه انتخاب کنید؛ بودجه بین آن‌ها مشترک است. اندازه‌ها کادر طراحی‌اند و با عرض صفحه تغییر می‌کنند. نسبت را رعایت کنید؛ نشان تبلیغ و کنترل‌های پلیر ممکن است روی گوشه‌ها باشند.</small></fieldset>
           <label class="form-field"><span>نام داخلی کمپین</span><input class="form-input" name="campaignName" minlength="3" maxlength="180" required></label>
           <label class="form-field"><span>عنوان قابل نمایش <small data-headline-note>(اختیاری)</small></span><input class="form-input" name="headline" minlength="3" maxlength="180"><small>برای دکمهٔ تلگرام، اگر خالی بماند نام کمپین استفاده می‌شود.</small></label>
           <label class="form-field"><span>توضیح کوتاه</span><textarea class="form-textarea" name="body" maxlength="1000"></textarea></label>
-          <label class="form-field"><span>بودجهٔ مشترک (ریال)</span><input class="form-input" name="budget" type="number" min="1" required><small>مبلغ یک‌بار رزرو می‌شود؛ حداقل بودجه باید حداقل به اندازهٔ بالاترین حداقل جایگاه‌های انتخابی باشد.</small></label>
+          <label class="form-field"><span>بودجهٔ مشترک (ریال)</span><input class="form-input" name="budget" type="number" min="1" step="0.01" required><small>مبلغ یک‌بار رزرو می‌شود؛ حداقل بودجه باید حداقل به اندازهٔ بالاترین حداقل جایگاه‌های انتخابی باشد.</small></label>
           <label class="form-field" data-creative-field><span>نشانی HTTPS فایل تبلیغ</span><input class="form-input" name="creativeUrl" type="url" inputmode="url" required placeholder="https://cdn.example.com/ad.mp4"></label>
+          <label class="form-field" data-upload-field hidden><span>یا فایل جدید تبلیغ</span><input class="form-input" type="file" name="creative" accept="video/mp4,video/webm,image/jpeg,image/png,image/webp"><small>با انتخاب فایل جدید، نشانی فایل نادیده گرفته می‌شود.</small></label>
           <label class="form-field" data-bid-field><span>ضریب پیشنهاد (اولویت نمایش)</span><input class="form-input" name="bidMultiplier" type="range" min="1" max="${escapeHtml(state.config.maxPriorityMultiplier || 10)}" step="0.01" value="1" required><output data-bid-value>۱×</output><small>تعرفهٔ هر هزار نمایش برابر تعرفهٔ پایه × ضریب است. ضریب بالاتر احتمال انتخاب را بیشتر می‌کند.</small></label>
+          <label class="form-field" data-skip-field hidden><span>زمان امکان رد کردن ویدیو (ثانیه)</span><input class="form-input" name="skipAfterSeconds" type="number" min="0" max="30" value="5"></label>
           <label class="form-field"><span>نشانی مقصد</span><input class="form-input" name="targetUrl" type="url" inputmode="url" placeholder="https://…"></label>
           <label class="form-field" data-landing-mode hidden><span>پس از کلیک</span><select class="form-select" name="landingMode"><option value="direct">مستقیم به مقصد (با ثبت کلیک)</option><option value="intermediate">صفحهٔ واسط سایت، سپس مقصد</option></select></label>
           <label class="form-field" data-telegram-mode hidden><span>شیوهٔ باز شدن دکمهٔ ربات</span><select class="form-select" name="telegramClickMode"><option value="tracked">از طریق سایت · با ثبت کلیک</option><option value="direct">مستقیم به تلگرام · بدون آمار کلیک</option></select><small>نشانی مقصد باید لینک کانال یا ربات در t.me باشد. هزینه بر اساس هر هزار ارسال فایل است و ضریب ندارد.</small></label>
           <div class="campaign-dates">${window.CampaignDate.field('startsAt', 'شروع', true, 'form-input')}${window.CampaignDate.field('endsAt', 'پایان', true, 'form-input')}</div><small class="campaign-timezone">تاریخ شمسی و ساعت براساس منطقهٔ زمانی دستگاه شماست؛ می‌توانید اعداد را بدون جداکننده وارد کنید.</small>
           <div data-landing-fields hidden><label class="form-field"><span>متن صفحهٔ واسط (اختیاری)</span><textarea class="form-textarea" name="telegramPostText" maxlength="5000"></textarea></label>
-          <div class="form-grid"><label class="form-field"><span>عنوان دکمهٔ اضافی (اختیاری)</span><input class="form-input" name="buttonText" maxlength="60" placeholder="مشاهده پیشنهاد"></label><label class="form-field"><span>نشانی دکمه</span><input class="form-input" name="buttonUrl" type="url" inputmode="url" placeholder="https://…"></label></div></div>
-          <button class="primary-button" type="submit" style="width:100%">رزرو بودجه و ارسال برای بررسی</button>
+          <div data-extra-buttons></div><button type="button" class="campaign-toggle" data-add-extra-button>+ دکمهٔ اضافی</button></div>
+          <button class="primary-button" type="submit" style="width:100%">رزرو بودجه و ارسال برای بررسی</button><button type="button" class="campaign-toggle" data-edit-form-cancel hidden>انصراف از ویرایش</button>
         </form></section>
       </div>
     </div>`;
     setCampaignDateDefaults();
     setCampaignCreativeType();
+    addCampaignButton($('#campaign-form'));
   }
 
   function setCampaignCreativeType() {
@@ -1396,7 +1404,9 @@
     });
     $('[data-slot-prompt]', form).hidden = Boolean(type);
     const creativeField = $('[data-creative-field]', form), creative = $('[name="creativeUrl"]', form);
-    creativeField.hidden = !['image','video'].includes(type); creative.required = !creativeField.hidden;
+    creativeField.hidden = !['image','video'].includes(type); creative.required = !creativeField.hidden && !$('[name=creative]', form).files.length;
+    $('[data-upload-field]', form).hidden = !form.dataset.editId || creativeField.hidden;
+    $('[data-skip-field]', form).hidden = type !== 'video';
     const bidField = $('[data-bid-field]', form); bidField.hidden = !type || type === 'link';
     if (type === 'link') { $('[name="bidMultiplier"]', form).value = '1'; $('[data-bid-value]', form).textContent = '۱×'; }
     $('[data-telegram-mode]', form).hidden = type !== 'link';
@@ -1407,6 +1417,37 @@
     const headline = $('[name="headline"]', form);
     headline.maxLength = type === 'link' ? 64 : 180; headline.required = type === 'text';
     $('[data-headline-note]', form).textContent = type === 'text' ? '(الزامی)' : '(اختیاری)';
+  }
+
+  function addCampaignButton(form, button = {}) {
+    const host = $('[data-extra-buttons]', form);
+    if (host.children.length >= 12) { toast('حداکثر ۱۲ دکمه مجاز است.', 'error'); return; }
+    const row = document.createElement('div'); row.className = 'form-grid'; row.dataset.extraButton = '';
+    row.innerHTML = `<label class="form-field"><span>عنوان دکمه</span><input class="form-input" name="buttonText" maxlength="60" value="${escapeHtml(button.text || '')}"></label><label class="form-field"><span>نشانی دکمه</span><input class="form-input" name="buttonUrl" type="url" value="${escapeHtml(button.url || '')}"></label><button type="button" class="campaign-toggle" data-remove-extra-button>حذف دکمه</button>`;
+    host.appendChild(row);
+  }
+
+  function editCampaign(id) {
+    const campaign=(state.advertiserCampaigns || []).find(item => item.id===id);
+    const form=$('#campaign-form'); if (!campaign || !form || campaign.edit) return;
+    form.reset(); form.dataset.editId=id; form.elements.creativeUrl.type='text';
+    $('[data-campaign-form-title]').textContent='ویرایش کمپین'; $('[data-edit-help]').hidden=false; $('[data-edit-form-cancel]',form).hidden=false;
+    $('button[type=submit]',form).textContent='ارسال ویرایش برای تأیید';
+    const values={campaignName:campaign.name,headline:campaign.headline,body:campaign.body,budget:campaign.budgetExact ? campaign.budgetExact.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1') : campaign.budget,
+      creativeUrl:campaign.creativeUrl,targetUrl:campaign.targetUrl,landingMode:campaign.landingMode,telegramClickMode:campaign.telegramClickMode,
+      telegramPostText:campaign.telegramPostText,bidMultiplier:campaign.bidMultiplier || 1,skipAfterSeconds:campaign.skipAfterSeconds ?? 5};
+    for (const [name,value] of Object.entries(values)) if (form.elements[name]) form.elements[name].value=value ?? '';
+    const slot=(state.config.placementPrices || []).find(p=>p.placement===campaign.placement);
+    if (!slot) { toast('جایگاه فعلی غیرفعال است؛ یک نوع و جایگاه فعال انتخاب کنید.', 'error'); }
+    form.elements.creativeType.value=slot?.asset || '';
+    setCampaignCreativeType();
+    for(const box of $$('[name=placements]',form)) box.checked=(campaign.placements || []).includes(box.value) && !box.disabled;
+    $('[data-bid-value]',form).textContent=`${formatNumber(Number(form.elements.bidMultiplier.value))}×`;
+    if(campaign.startsAt) window.CampaignDate.set(form,'startsAt',new Date(campaign.startsAt));
+    if(campaign.endsAt) window.CampaignDate.set(form,'endsAt',new Date(campaign.endsAt));
+    $('[data-extra-buttons]',form).replaceChildren();
+    (campaign.telegramButtons || []).forEach(button=>addCampaignButton(form,button));
+    $('#new-campaign').scrollIntoView?.({behavior:'smooth',block:'start'});
   }
 
   function setCampaignDateDefaults() {
@@ -1722,15 +1763,15 @@
     const values = Object.fromEntries(new FormData(form));
     const placements = new FormData(form).getAll('placements');
     if (!placements.length) { toast('حداقل یک جایگاه انتخاب کنید.', 'error'); return; }
-    if (values.landingMode === 'intermediate' && Boolean(values.buttonText) !== Boolean(values.buttonUrl)) {
-      toast('برای دکمه تعاملی، عنوان و نشانی را با هم وارد کنید.', 'error');
-      return;
+    const interactiveButtons=[];
+    if (values.landingMode === 'intermediate') {
+      for (const row of $$('[data-extra-button]',form)) {
+        const text=$('[name=buttonText]',row).value.trim(), url=$('[name=buttonUrl]',row).value.trim();
+        if (Boolean(text)!==Boolean(url)) { toast('برای هر دکمه، عنوان و نشانی را با هم وارد کنید.', 'error'); return; }
+        if (text) interactiveButtons.push({text,url});
+      }
     }
-    const interactiveButtons = values.buttonText && values.buttonUrl
-      ? [{ text: values.buttonText, url: values.buttonUrl }]
-      : [];
-    delete values.buttonText;
-    delete values.buttonUrl;
+    delete values.buttonText; delete values.buttonUrl; delete values.creative;
     let startsAt, endsAt;
     try {
       startsAt = window.CampaignDate.read(form, 'startsAt', false);
@@ -1744,21 +1785,29 @@
       startsAt,
       endsAt,
       telegramButtons: interactiveButtons,
-      skipAfterSeconds: placements.includes('pre_roll') ? 5 : 0,
+      skipAfterSeconds: values.creativeType === 'video' ? Number(values.skipAfterSeconds || 0) : 0,
     };
     payload.assetType = values.creativeType === 'video' ? 'video' : 'image';
     delete payload.creativeType;
     if (values.landingMode !== 'intermediate') { payload.telegramPostText = ''; payload.telegramButtons = []; }
     button.disabled = true;
-    button.innerHTML = '<span class="spinner"></span> در حال رزرو بودجه';
+    const editId=form.dataset.editId;
+    button.innerHTML = '<span class="spinner"></span> در حال ارسال';
     try {
-      await api('/advertiser/campaigns', { method: 'POST', body: JSON.stringify(payload) });
-      toast('کمپین برای بررسی مالک ارسال شد.', 'success');
+      let body=JSON.stringify(payload), url='/advertiser/campaigns';
+      if (editId) {
+        url=`/advertiser/campaigns/${encodeURIComponent(editId)}/edit`;
+        body=new FormData();
+        for (const [key,value] of Object.entries(payload)) body.set(key,Array.isArray(value) ? JSON.stringify(value) : String(value ?? ''));
+        const file=form.elements.creative.files[0]; if(file) body.set('creative',file);
+      }
+      await api(url, { method: 'POST', body });
+      toast(editId ? 'ویرایش ارسال و کمپین تا بررسی متوقف شد.' : 'کمپین برای بررسی مالک ارسال شد.', 'success');
       route();
     } catch (error) {
       toast(apiErrorMessage(error), 'error');
       button.disabled = false;
-      button.textContent = 'رزرو بودجه و ارسال برای بررسی';
+      button.textContent = form.dataset.editId ? 'ارسال ویرایش برای تأیید' : 'رزرو بودجه و ارسال برای بررسی';
     }
   }
 
@@ -1795,6 +1844,21 @@
     if (delivery) { invokeDelivery(delivery.dataset.mediaId); return; }
     const campaignScroll = event.target.closest('[data-scroll-campaign]');
     if (campaignScroll) { $('#new-campaign')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+    if (event.target.closest('[data-edit-form-cancel]')) { route(); return; }
+    const addButton=event.target.closest('[data-add-extra-button]');
+    if (addButton) { addCampaignButton(addButton.form); return; }
+    const removeButton=event.target.closest('[data-remove-extra-button]');
+    if (removeButton) { removeButton.closest('[data-extra-button]').remove(); return; }
+    const campaignEdit=event.target.closest('[data-campaign-edit]');
+    if (campaignEdit) { editCampaign(campaignEdit.dataset.campaignEdit); return; }
+    const cancelEdit=event.target.closest('[data-edit-cancel]');
+    if (cancelEdit) {
+      if (!window.confirm('درخواست ویرایش لغو شود؟ کمپین متوقف می‌ماند.')) return;
+      cancelEdit.disabled=true;
+      try { await api(`/advertiser/campaigns/${encodeURIComponent(cancelEdit.dataset.editCancel)}/edit/${encodeURIComponent(cancelEdit.dataset.revision)}`,{method:'DELETE'}); toast('درخواست ویرایش لغو شد.', 'success'); route(); }
+      catch (error) { toast(apiErrorMessage(error),'error'); cancelEdit.disabled=false; }
+      return;
+    }
     const campaignDelete = event.target.closest('[data-campaign-delete]');
     if (campaignDelete) {
       if (!window.confirm('کمپین و آمار آن برای همیشه حذف شود؟ بودجهٔ مصرف‌نشده به کیف پول برمی‌گردد و سوابق مالی حفظ می‌شود.')) return;
@@ -1878,7 +1942,7 @@
   });
 
   document.addEventListener('change', (event) => {
-    if (event.target.closest('#campaign-form') && event.target.matches('[name=creativeType], [name=landingMode]')) { setCampaignCreativeType(); return; }
+    if (event.target.closest('#campaign-form') && event.target.matches('[name=creativeType], [name=landingMode], [name=creative]')) { setCampaignCreativeType(); return; }
     if (!event.target.matches('[data-catalog-filter]')) return;
     const type = $('[data-search-type].active')?.dataset.searchType || '';
     runSearch(type, $('#search-input')?.value || '');

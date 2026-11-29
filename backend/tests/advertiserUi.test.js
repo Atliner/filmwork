@@ -18,7 +18,7 @@ async function boot({ profileError = false } = {}) {
     { placement:'text_search',group:'banner',asset:'text',label:'متنی جستجو',cpm:40000,currency:'IRR' },
     { placement:'link_file_button',group:'link',asset:'link',label:'دکمه ربات',cpm:50000,currency:'IRR' },
   ];
-  let campaigns = [{id:'one',name:'کمپین من',headline:'آگهی',status:'active',budget:1000,spent:50,impressions:2,clicks:1}];
+  let campaigns = [{id:'one',name:'کمپین من',headline:'آگهی',status:'active',placement:'text_home',placements:['text_home'],assetType:'image',budget:1000,budgetExact:'1000.00000',spent:50,impressions:2,clicks:1,startsAt:'2026-04-01T10:00:00Z',endsAt:'2030-04-01T10:00:00Z',body:'متن قدیمی',landingMode:'intermediate',targetUrl:'https://example.com',bidMultiplier:2,telegramButtons:[{text:'اول',url:'https://example.com/1'},{text:'دوم',url:'https://example.com/2'}]}];
   w.fetch = async (url, options = {}) => {
     requests.push({url:String(url), options}); let data;
     if (url === '/api/config') data = {player:{enabled:true}, placementPrices:placements,maxPriorityMultiplier:4};
@@ -26,6 +26,8 @@ async function boot({ profileError = false } = {}) {
     else if (url === '/api/advertiser/profile' && profileError) return {ok:false,status:503,json:async () => ({error:{message:'ساختار پایگاه دادهٔ تبلیغات کامل نیست',code:'AD_SCHEMA_UNAVAILABLE',requestId:'12345678-1234-4123-8123-123456789abc'}})};
     else if (url === '/api/advertiser/profile') data = {wallet:{balance:1000,currency:'IRR'}, analytics:{},campaigns};
     else if (url === '/api/advertiser/campaigns' && options.method === 'POST') data = {campaign:{id:'new'}};
+    else if (url === '/api/advertiser/campaigns/one/edit' && options.method === 'POST') { campaigns[0].status='paused'; campaigns[0].edit={revisionId:'revision-1'}; data={revisionId:'revision-1'}; }
+    else if (url === '/api/advertiser/campaigns/one/edit/revision-1' && options.method === 'DELETE') { campaigns[0].edit=null; data={cancelled:true}; }
     else if (url === '/api/advertiser/campaigns/one' && options.method === 'DELETE') { campaigns = []; data = {deleted:true}; }
     else throw Error('Unexpected '+url);
     return {ok:true,status:200,json:async () => data};
@@ -108,4 +110,27 @@ test('Shamsi campaign inputs validate before sending and preserve the local inst
   assert.equal(payload.endsAt,w.CampaignDate.toDate('۱۴۰۵/۰۱/۰۲','۱۶:۰۰').toISOString());
   assert.equal('startsAtDate' in payload,false);
   await new Promise(resolve=>setTimeout(resolve,30)); dom.window.close();
+});
+
+test('editing prefills all fields and submits a revision, with resume disabled until review', async () => {
+  const {dom,w,wait,requests}=await boot();
+  w.document.querySelector('[data-campaign-edit=one]').click();
+  const form=w.document.querySelector('#campaign-form');
+  assert.equal(form.dataset.editId,'one');
+  assert.equal(form.elements.creativeType.value,'text'); assert.equal(form.querySelector('[value=text_home]').checked,true);
+  assert.equal(form.elements.budget.value,'1000'); assert.equal(form.elements.body.value,'متن قدیمی');
+  assert.equal(form.querySelectorAll('[data-extra-button]').length,2);
+  form.elements.headline.value='تیتر جدید'; form.elements.budget.value='1100';
+  form.dispatchEvent(new w.Event('submit',{bubbles:true,cancelable:true}));
+  const req=await wait(()=>requests.find(r=>r.url==='/api/advertiser/campaigns/one/edit' && r.options.method==='POST'));
+  const body=req.options.body;
+  assert.equal(body.get('headline'),'تیتر جدید'); assert.equal(body.get('budget'),'1100');
+  assert.deepEqual(JSON.parse(body.get('placements')),['text_home']);
+  assert.deepEqual(JSON.parse(body.get('telegramButtons')),[{text:'اول',url:'https://example.com/1'},{text:'دوم',url:'https://example.com/2'}]);
+  await wait(()=>w.document.querySelector('[data-edit-cancel=one]'));
+  assert.equal(w.document.querySelector('[data-campaign-status]'),null);
+  w.document.querySelector('[data-edit-cancel=one]').click();
+  await wait(()=>requests.find(r=>r.url==='/api/advertiser/campaigns/one/edit/revision-1' && r.options.method==='DELETE'));
+  await wait(()=>w.document.querySelector('[data-campaign-edit=one]'));
+  dom.window.close();
 });

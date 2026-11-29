@@ -1740,6 +1740,23 @@
     </article>`;
   }
 
+  function campaignEditDetails(edit) {
+    if (!edit) return '';
+    const slotNames=(edit.placements || []).map(key=>adState.placements.find(p=>p.placement===key)?.label || key).join('، ');
+    const previewUrl=safeUrl(edit.creativeUrl);
+    const creative=previewUrl ? `<a href="${esc(previewUrl)}" target="_blank" rel="noopener noreferrer">باز کردن فایل پیشنهادی</a>${edit.assetType === 'video' ? `<video class="ad-edit-preview" src="${esc(previewUrl)}" controls preload="metadata"></video>` : `<img class="ad-edit-preview" src="${esc(previewUrl)}" alt="فایل پیشنهادی">`}` : 'بدون فایل';
+    const buttons=(edit.buttons || []).map(button=>`${esc(button.text)}: ${esc(button.url)}`).join('<br>') || '—';
+    return `<details class="ad-edit-review" open><summary>درخواست ویرایش · نسخهٔ پیشنهادی</summary>
+      <p>نام: ${esc(edit.campaignName)} · عنوان: ${esc(edit.headline || '—')}</p>
+      <p>متن تبلیغ: ${esc(edit.body || '—')}</p><p>جایگاه‌ها: ${esc(slotNames)}</p>
+      <p>بودجه: ${esc(edit.budget)} ریال · ضریب: ${esc(edit.bid)} · زمان رد: ${esc(edit.skipAfter)} ثانیه</p>
+      <p>از ${esc(faDateTime(edit.startsAt))} تا ${esc(faDateTime(edit.endsAt))}</p>
+      <p>فایل: ${creative} · مقصد: ${esc(edit.targetUrl || '—')}</p>
+      <p>هدایت: ${esc(edit.landingMode)} · دکمه تلگرام: ${esc(edit.clickMode)}</p>
+      <p>متن صفحهٔ واسط: ${esc(edit.telegramPostText || '—')}</p><p>دکمه‌ها:<br>${buttons}</p>
+      <small>هنگام تأیید، موجودی و جایگاه‌ها دوباره بررسی و تعرفهٔ روز اعمال می‌شود؛ کمپین متوقف می‌ماند.</small></details>`;
+  }
+
   function campaignRow(campaign) {
     const statusLabels = { pending: 'در انتظار بررسی', active: 'فعال', paused: 'متوقف', rejected: 'ردشده', completed: 'پایان‌یافته' };
     const thumb = campaign.assetType === 'video'
@@ -1758,12 +1775,14 @@
           ${campaign.ownerCampaign ? '<span>بدون کسر کیف پول</span>' : `<span>${faNum(Math.round(Number(campaign.budget || 0) / 10))} تومان بودجه</span>`}
         </div>
         ${campaign.reviewNote ? `<p class="ad-row__note">${esc(campaign.reviewNote)}</p>` : ''}
+        ${campaignEditDetails(campaign.edit)}
       </div>
       <div class="ad-row__actions">
-        ${campaign.status === 'pending' ? `<button class="button button--primary button--xs" type="button" data-ad-review="active" data-ad-id="${esc(campaign.id)}">تأیید</button>
+        ${campaign.status === 'pending' && !campaign.edit ? `<button class="button button--primary button--xs" type="button" data-ad-review="active" data-ad-id="${esc(campaign.id)}">تأیید</button>
           <button class="button button--danger button--xs" type="button" data-ad-review="rejected" data-ad-id="${esc(campaign.id)}">رد</button>` : ''}
-        ${campaign.status === 'active' ? `<button class="button button--ghost button--xs" type="button" data-ad-review="paused" data-ad-id="${esc(campaign.id)}">توقف</button>` : ''}
-        ${campaign.status === 'paused' ? `<button class="button button--ghost button--xs" type="button" data-ad-review="active" data-ad-id="${esc(campaign.id)}">فعال‌سازی</button>` : ''}
+        ${campaign.status === 'active' && !campaign.edit ? `<button class="button button--ghost button--xs" type="button" data-ad-review="paused" data-ad-id="${esc(campaign.id)}">توقف</button>` : ''}
+        ${campaign.status === 'paused' && !campaign.edit ? `<button class="button button--ghost button--xs" type="button" data-ad-review="active" data-ad-id="${esc(campaign.id)}">فعال‌سازی</button>` : ''}
+        ${campaign.edit ? `<button class="button button--primary button--xs" type="button" data-edit-review="approve" data-ad-id="${esc(campaign.id)}" data-revision="${esc(campaign.edit.revisionId)}">تأیید ویرایش</button><button class="button button--danger button--xs" type="button" data-edit-review="reject" data-ad-id="${esc(campaign.id)}" data-revision="${esc(campaign.edit.revisionId)}">رد ویرایش</button>` : ''}
         <button class="button button--danger button--xs" type="button" data-ad-delete="${esc(campaign.id)}">حذف</button>
       </div>
     </article>`;
@@ -1788,7 +1807,7 @@
           </div>`).join('')}</div>`;
     }
     if (data.tab === 'review') {
-      const pending = data.campaigns.filter((ad) => ad.status === 'pending');
+      const pending = data.campaigns.filter((ad) => ad.status === 'pending' || ad.edit);
       return `<div class="ad-list">${pending.length ? pending.map(campaignRow).join('') : '<div class="empty-state"><strong>صف بررسی خالی است</strong><p>همه کمپین‌ها بررسی شده‌اند.</p></div>'}</div>`;
     }
     if (data.tab === 'campaigns') {
@@ -1891,7 +1910,7 @@
   function paintAdSettings() {
     const root = $('#view-root');
     const tabs = [
-      ['overview', 'نمای کلی'], ['settings', 'جایگاه‌ها و قواعد'], ['review', `صف بررسی${adState.campaigns.filter((ad) => ad.status === 'pending').length ? ` (${faNum(adState.campaigns.filter((ad) => ad.status === 'pending').length)})` : ''}`],
+      ['overview', 'نمای کلی'], ['settings', 'جایگاه‌ها و قواعد'], ['review', `صف بررسی${adState.campaigns.filter((ad) => ad.status === 'pending' || ad.edit).length ? ` (${faNum(adState.campaigns.filter((ad) => ad.status === 'pending' || ad.edit).length)})` : ''}`],
       ['campaigns', 'همه کمپین‌ها'], ['owner', 'کمپین مالک'],
     ];
     root.innerHTML = `<section class="view">
@@ -1966,6 +1985,15 @@
       } catch (error) {
         toast(error.message, 'error');
       }
+      return;
+    }
+    const editReview=event.target.closest('[data-edit-review]');
+    if (editReview) {
+      const decision=editReview.dataset.editReview;
+      if (!(await confirmDialog({title:decision==='approve'?'تأیید ویرایش':'رد ویرایش',message:decision==='approve'?'بودجه و تعرفه‌های روز بررسی و اعمال می‌شوند؛ کمپین پس از تأیید متوقف می‌ماند.':'تغییرات پیشنهادی حذف و نسخهٔ قبلی حفظ می‌شود؛ کمپین متوقف می‌ماند.',confirmLabel:decision==='approve'?'تأیید':'رد'}))) return;
+      editReview.disabled=true;
+      try { await api(`/api/admin/ads/campaigns/${encodeURIComponent(editReview.dataset.adId)}/edit-review`,{method:'POST',body:{revisionId:editReview.dataset.revision,decision}}); toast(decision==='approve'?'ویرایش تأیید شد.':'ویرایش رد شد.', 'success'); await renderAdSettings(); adState.tab='review'; paintAdSettings(); }
+      catch(error) { editReview.disabled=false; toast(error.message,'error'); }
       return;
     }
     const review = event.target.closest('[data-ad-review]');

@@ -706,3 +706,54 @@ test('advertiser and owner can create visual campaigns without a headline; text 
     for(const row of original) await query('UPDATE ad_placement_prices SET is_enabled=:enabled,is_active=:active,minimum_budget=:minimum,price_per_thousand=:price WHERE placement=:placement',{placement:row.placement,enabled:row.is_enabled,active:row.is_active,minimum:row.minimum_budget,price:row.price_per_thousand});
   }
 });
+
+test('campaign edits stop serving until revision-specific review, reconcile budget atomically, and preserve old version on rejection', async () => {
+  const csrf='edit-csrf',cookie=`filmwork_admin=${signAdminToken('123456789',csrf)}`;
+  const admin=async (url,method='GET',body)=>{const response=await fetch(base+url,{method,headers:{cookie,'x-csrf-token':csrf,...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});return {response,data:await response.json()};};
+  const original=await query("SELECT placement,is_enabled,is_active,minimum_budget,price_per_thousand FROM ad_placement_prices WHERE placement IN ('text_home','text_search')");
+  await query("UPDATE ad_placement_prices SET is_enabled=1,is_active=1,minimum_budget=1,price_per_thousand=1000 WHERE placement IN ('text_home','text_search')");
+  let id;
+  try {
+    id=await createCampaign('text_home','10');
+    const start=new Date(Date.now()-60000).toISOString(), end=new Date(Date.now()+7200000).toISOString();
+    const edit={campaignName:'Edited campaign',headline:'New headline',body:'new content',placements:['text_home','text_search'],budget:'20.50',startsAt:start,endsAt:end,assetType:'image',targetUrl:'https://example.com/edited',landingMode:'intermediate',bidMultiplier:2,telegramPostText:'review me',telegramButtons:[{text:'Go',url:'https://example.com/button'}]};
+    const send=async payload=>request(`/api/advertiser/campaigns/${id}/edit`,'POST',payload);
+    const review=async (revisionId,decision)=>admin(`/api/admin/ads/campaigns/${id}/edit-review`,'POST',{revisionId,decision});
+    const wallet=async()=>Number((await query('SELECT balance FROM advertiser_wallets WHERE user_id=:userId',{userId}))[0].balance);
+    const before=await wallet();
+    const first=await send(edit); assert.equal(first.response.status,201,JSON.stringify(first.data));
+    let row=(await query('SELECT * FROM ads WHERE public_id=:id',{id}))[0];
+    assert.equal(row.status,'paused'); assert.equal(row.campaign_name,'Test campaign'); assert.equal(Number(row.budget),10); assert.equal(await wallet(),before);
+    assert.equal((await send(edit)).response.status,409);
+    assert.equal((await request(`/api/advertiser/campaigns/${id}`,'PATCH',{status:'active'})).response.status,409);
+    assert.equal((await admin(`/api/admin/ads/${id}`,'PATCH',{status:'active'})).response.status,409);
+    const queue=await admin('/api/admin/ads/campaigns?status=pending');
+    assert.equal(queue.data.items.find(x=>x.id===id).edit.revisionId,first.data.revisionId);
+    const profile=await request('/api/advertiser/profile'); assert.equal(profile.data.campaigns.find(x=>x.id===id).edit.headline,'New headline');
+    assert.equal((await review(crypto.randomUUID(),'approve')).response.status,409);
+    assert.equal((await review(first.data.revisionId,'reject')).response.status,200);
+    row=(await query('SELECT * FROM ads WHERE public_id=:id',{id}))[0]; assert.equal(row.status,'paused'); assert.equal(row.headline,'Test ad'); assert.equal(await wallet(),before);
+    assert.equal((await request(`/api/advertiser/campaigns/${id}`,'PATCH',{status:'active'})).response.status,200);
+    const second=await send(edit); assert.equal(second.response.status,201,JSON.stringify(second.data));
+    assert.equal((await review(first.data.revisionId,'approve')).response.status,409);
+    const approvals=await Promise.all([review(second.data.revisionId,'approve'),review(second.data.revisionId,'approve')]);
+    assert.deepEqual(approvals.map(x=>x.response.status).sort(),[200,409]);
+    row=(await query('SELECT * FROM ads WHERE public_id=:id',{id}))[0]; assert.equal(row.status,'paused'); assert.equal(row.headline,'New headline'); assert.equal(Number(row.budget),20.5); assert.equal(await wallet(),before-10.5);
+    const rates=await query('SELECT placement,unit_price,bid_multiplier FROM ad_campaign_placements WHERE ad_id=:id ORDER BY placement',{id:row.id});
+    assert.deepEqual(rates.map(x=>x.placement),['text_home','text_search']); assert.ok(rates.every(x=>Number(x.unit_price)===2000 && Number(x.bid_multiplier)===2));
+    const ledger=await query('SELECT transaction_type,amount FROM wallet_transactions WHERE reference=:reference',{reference:`campaign-edit:${second.data.revisionId}`}); assert.equal(ledger.length,1); assert.equal(ledger[0].transaction_type,'campaign_reserve'); assert.equal(Number(ledger[0].amount),10.5);
+    const lower=await send({...edit,budget:'8'}); assert.equal(lower.response.status,201,JSON.stringify(lower.data));
+    assert.equal((await review(lower.data.revisionId,'approve')).response.status,200); assert.equal(await wallet(),before+2);
+    const refund=await query('SELECT transaction_type,amount FROM wallet_transactions WHERE reference=:reference',{reference:`campaign-edit:${lower.data.revisionId}`}); assert.equal(refund[0].transaction_type,'refund'); assert.equal(Number(refund[0].amount),12.5);
+    const unaffordable=await send({...edit,budget:'999999'}); assert.equal(unaffordable.response.status,201,JSON.stringify(unaffordable.data));
+    const failed=await review(unaffordable.data.revisionId,'approve'); assert.equal(failed.response.status,409,JSON.stringify(failed.data));
+    row=(await query('SELECT * FROM ads WHERE public_id=:id',{id}))[0]; assert.equal(Number(row.budget),8); assert.equal(row.status,'paused');
+    assert.equal((await request(`/api/advertiser/campaigns/${id}/edit/${unaffordable.data.revisionId}`,'DELETE')).response.status,200);
+    assert.equal((await review(unaffordable.data.revisionId,'approve')).response.status,409);
+    await query('UPDATE ads SET spent=2 WHERE public_id=:id',{id});
+    assert.equal((await send({...edit,budget:'1'})).response.status,422);
+  } finally {
+    if(id) await deleteCampaign(id);
+    for(const row of original) await query('UPDATE ad_placement_prices SET is_enabled=:enabled,is_active=:active,minimum_budget=:minimum,price_per_thousand=:price WHERE placement=:placement',{placement:row.placement,enabled:row.is_enabled,active:row.is_active,minimum:row.minimum_budget,price:row.price_per_thousand});
+  }
+});

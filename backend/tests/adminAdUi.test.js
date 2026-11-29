@@ -13,6 +13,7 @@ async function setup(view = 'adsettings') {
   let campaigns = [
     {id:'owner-1',campaignName:'مالک',headline:'مالک',status:'active',ownerCampaign:true,placement:'text_home',group:'banner',assetType:'image'},
     {id:'paid-2',campaignName:'مشتری',headline:'مشتری',status:'pending',ownerCampaign:false,placement:'text_home',group:'banner',assetType:'image',budget:1000},
+    {id:'edit-3',campaignName:'قدیم',headline:'تیتر قبلی',status:'paused',ownerCampaign:false,placement:'text_home',group:'banner',assetType:'image',budget:1000,edit:{revisionId:'revision-test',campaignName:'جدید',headline:'تیتر جدید',placements:['text_home','text_search'],budget:'2000',bid:2,skipAfter:0,body:'متن تازه',landingMode:'direct',clickMode:'tracked',buttons:[]}},
   ];
   let placements=[{placement:'text_home',asset:'text',group:'banner',label:'متنی اصلی',enabled:true,active:true,cpm:50000,minBudget:50000,durationSeconds:0},{placement:'text_search',asset:'text',group:'banner',label:'متنی جستجو',enabled:true,active:true,cpm:50000,minBudget:50000,durationSeconds:0},{placement:'pre_roll',asset:'video',group:'video',label:'ویدیو',dimensions:{width:1920,height:1080},enabled:true,active:true,cpm:50000,minBudget:50000,durationSeconds:15}];
   w.scrollTo = () => {};
@@ -28,6 +29,7 @@ async function setup(view = 'adsettings') {
     else if (url === '/api/admin/ads') data = {items:campaigns.map(c => ({public_id:c.id,campaign_name:c.campaignName,headline:c.headline,status:c.status,placement:c.placement,budget:c.budget}))};
     else if (String(url).startsWith('/api/admin/ads/campaigns/') && options.method === 'DELETE') {
       campaigns = campaigns.filter(c => c.id !== String(url).split('/').pop()); data = {deleted:true};
+    } else if (url === '/api/admin/ads/campaigns/edit-3/edit-review' && options.method === 'POST') { campaigns.find(c=>c.id==='edit-3').edit=null; data={approved:true,status:'paused'};
     } else if (url === '/api/admin/ads/campaigns/paid-2/review' && options.method === 'POST') {
       const ad=campaigns.find(c=>c.id==='paid-2'); ad.status='rejected'; data={status:'rejected'};
     } else throw new Error(`unexpected ${url}`);
@@ -130,4 +132,17 @@ test('owner sends optional Shamsi dates as ISO instants without native calendar 
   assert.equal(req.body.get('endsAt'),w.CampaignDate.toDate('1405/01/02','15:00').toISOString());
   assert.equal(req.body.has('startsAtDate'),false);
   await new Promise(resolve=>setTimeout(resolve,30)); dom.window.close();
+});
+
+test('review queue shows complete pending revision and approves exactly the shown revision', async () => {
+  const {dom,w,wait,requests}=await setup();
+  w.document.querySelector('[data-ad-tab=review]').click();
+  const row=w.document.querySelector('[data-campaign=edit-3]');
+  assert.match(row.textContent,/تیتر جدید/); assert.match(row.textContent,/متن تازه/); assert.match(row.textContent,/۲۰۰۰|2000/);
+  assert.equal(row.querySelector('[data-ad-review]'),null);
+  row.querySelector('[data-edit-review=approve]').click(); w.document.querySelector('.modal [data-confirm]').click();
+  const req=await wait(()=>requests.find(r=>r.url==='/api/admin/ads/campaigns/edit-3/edit-review'));
+  assert.deepEqual(JSON.parse(req.body),{revisionId:'revision-test',decision:'approve'});
+  assert.equal(req.headers['X-CSRF-Token'],'secret-csrf');
+  await wait(()=>!w.document.querySelector('[data-edit-review=approve]')); dom.window.close();
 });

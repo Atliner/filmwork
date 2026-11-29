@@ -71,6 +71,7 @@ const {
 const { deliverMedia } = require('./services/mediaDelivery');
 const { deliverManual } = require('./services/manualDelivery');
 const { normalizeAdHeadline } = require('./lib/adHeadline');
+const adEdits = require('./services/adEdits');
 const mediaAdmin = require('./services/mediaAdmin');
 const { processDeletions } = require('./services/telegramDeletion');
 const { checkDownloadAllowance } = require('./services/downloadPolicy');
@@ -1232,7 +1233,10 @@ app.get('/api/advertiser/profile', requireUser, requireRole('advertiser'), async
     query('SELECT balance, currency FROM advertiser_wallets WHERE user_id = :userId LIMIT 1', { userId: req.user.id }),
     query(
       `SELECT a.public_id, a.campaign_name, a.headline, a.placement, a.asset_type,
-              a.creative_url, a.telegram_click_mode, a.landing_mode, a.budget, a.spent, a.status, a.starts_at, a.ends_at, a.created_at,
+              a.creative_url, a.body, a.target_url, a.telegram_post_text, a.telegram_buttons, a.skip_after_seconds, a.bid_multiplier,
+              a.telegram_click_mode, a.landing_mode, a.budget, CAST(a.budget AS CHAR) AS budget_exact, a.spent, a.status, a.starts_at, a.ends_at, a.created_at, a.review_note,
+              (SELECT e.revision_id FROM ad_campaign_edits e WHERE e.ad_id=a.id) AS edit_revision,
+              (SELECT e.payload FROM ad_campaign_edits e WHERE e.ad_id=a.id) AS edit_payload,
               (SELECT GROUP_CONCAT(ap.placement ORDER BY ap.placement SEPARATOR ',') FROM ad_campaign_placements ap WHERE ap.ad_id = a.id) AS placements,
               (SELECT COUNT(*) FROM ad_events ae WHERE ae.ad_id = a.id AND ae.event_type = 'impression') AS impressions,
               (SELECT COUNT(*) FROM ad_events ae WHERE ae.ad_id = a.id AND ae.event_type = 'click') AS clicks,
@@ -1275,6 +1279,10 @@ app.get('/api/advertiser/profile', requireUser, requireRole('advertiser'), async
       assetType: row.asset_type,
       creativeUrl: row.creative_url,
       telegramClickMode: row.telegram_click_mode,
+      body:row.body, targetUrl:row.target_url, telegramPostText:row.telegram_post_text,
+      telegramButtons:parseJsonColumn(row.telegram_buttons, []), bidMultiplier:Number(row.bid_multiplier), skipAfterSeconds:Number(row.skip_after_seconds),
+      edit:row.edit_revision ? {revisionId:row.edit_revision, ...adEdits.decode(row.edit_payload)} : null,
+      reviewNote:row.review_note, budgetExact:row.budget_exact,
       budget: Number(row.budget),
       spent: Number(row.spent),
       impressions: Number(row.impressions || 0),
@@ -1300,7 +1308,8 @@ app.patch('/api/advertiser/campaigns/:adId', requireUser, requireRole('advertise
   const result = await query(
     `UPDATE ads SET status = :status
      WHERE public_id = :adId AND advertiser_id = :userId AND owner_campaign = FALSE AND deleted_at IS NULL
-       AND status IN ('active', 'paused') AND ends_at > UTC_TIMESTAMP(3)`,
+       AND status IN ('active', 'paused') AND ends_at > UTC_TIMESTAMP(3)
+       AND NOT EXISTS (SELECT 1 FROM ad_campaign_edits e WHERE e.ad_id=ads.id)`,
     { status, adId: req.params.adId, userId: req.user.id },
   );
   assert(result.affectedRows, 409, 'CAMPAIGN_NOT_CHANGEABLE', 'این کمپین قابل تغییر نیست.');
@@ -1327,6 +1336,92 @@ function parseButtons(value) {
   }));
 }
 
+async function validateAdvertiserCampaign(req, { isEdit = false, existing = null } = {}) {
+  const placements = parsePlacements(req.body || {});
+  const placement = placements[0];
+  const adPolicy = adSettingsLib.adPolicy(await adPlatform.readSettings().catch(() => ({ ...adSettingsLib.DEFAULTS })));
+  const campaignName = asString(req.body?.campaignName, 'نام کمپین', { min: 3, max: 180 });
+  const headline = normalizeAdHeadline(req.body?.headline, adSettingsLib.placementMeta(placement).asset, campaignName);
+  const body = asString(req.body?.body, 'متن تبلیغ', { max: 1000, optional: true });
+  const budget = String(req.body?.budget ?? '').trim();
+  const budgetCents = moneyCents(budget);
+  assert(budgetCents >= 100n, 422, 'BUDGET_TOO_LOW', 'حداقل بودجه یک ریال است.');
+  const startsAt = asDate(req.body?.startsAt, 'زمان شروع');
+  const endsAt = asDate(req.body?.endsAt, 'زمان پایان');
+  assert(endsAt > startsAt, 422, 'INVALID_CAMPAIGN_DATES', 'زمان پایان باید بعد از شروع باشد.');
+  if (!isEdit) assert(startsAt.getTime() >= Date.now() - 5 * 60_000, 422, 'CAMPAIGN_START_IN_PAST', 'زمان شروع نمی‌تواند در گذشته باشد.');
+  else assert(endsAt.getTime() > Date.now(), 422, 'CAMPAIGN_EXPIRED', 'زمان پایان باید در آینده باشد.');
+  assert(endsAt.getTime() - startsAt.getTime() <= 180 * 86400_000, 422, 'CAMPAIGN_TOO_LONG', 'مدت کمپین نمی‌تواند بیشتر از ۱۸۰ روز باشد.');
+  const skipAfter = Math.round(asPositiveNumber(req.body?.skipAfterSeconds ?? 5, 'زمان رد کردن', { min: 0, max: 30 }));
+  let targetUrl = asHttpUrl(req.body?.targetUrl, 'نشانی مقصد', { optional: placement !== 'link_file_button', httpsOnly: isProduction });
+  const clickMode = placement === 'link_file_button' ? asEnum(req.body?.telegramClickMode || 'tracked', 'شیوهٔ هدایت', ['tracked','direct']) : 'tracked';
+  const landingMode = placement === 'link_file_button' ? 'intermediate' : asEnum(req.body?.landingMode || 'intermediate', 'شیوهٔ هدایت', ['intermediate','direct']);
+  if (landingMode === 'direct') assert(targetUrl, 422, 'TARGET_REQUIRED', 'برای هدایت مستقیم نشانی مقصد لازم است.');
+  if (placement === 'link_file_button') { targetUrl = telegramTarget(targetUrl); if (clickMode === 'tracked') trackedOrigin(); assert(headline.length <= 64, 422, 'BUTTON_TEXT_TOO_LONG', 'عنوان دکمه حداکثر ۶۴ نویسه است.'); }
+  const buttons = parseButtons(req.body?.telegramButtons);
+  const telegramPostText = asString(req.body?.telegramPostText, 'متن صفحه واسط', { max: 5000, optional: true });
+
+  const slotMetaAsset = adSettingsLib.placementMeta(placement).asset;
+  let creativeUrl;
+  let assetType;
+  let creativeLocalPath = null;
+  if (req.file) {
+    const appUrl = String(process.env.APP_URL || '').replace(/\/$/, '');
+    creativeUrl = `${appUrl}/uploads/${encodeURIComponent(req.file.filename)}`;
+    creativeLocalPath = req.file.filename;
+    assetType = req.file.mimetype.startsWith('video/') ? 'video' : 'image';
+  } else if (['text','link'].includes(adSettingsLib.placementMeta(placement).asset)) {
+    creativeUrl = ''; assetType = 'image';
+  } else {
+    creativeUrl = isEdit && existing && req.body?.creativeUrl === existing.creative_url && adSettingsLib.placementMeta(existing.placement)?.asset === slotMetaAsset
+      ? existing.creative_url : asHttpUrl(req.body?.creativeUrl, 'فایل تبلیغ', { httpsOnly: isProduction });
+    assetType = asEnum(req.body?.assetType, 'نوع فایل', ['video', 'image']);
+  }
+  const slotMeta = adSettingsLib.placementMeta(placement);
+  const bid = normalizeBid(req.body?.bidMultiplier, placement, adPolicy.maxPriorityMultiplier);
+  if (['text','link'].includes(slotMeta.asset)) assert(!req.file, 422, 'TEXT_ONLY', 'برای تبلیغ متنی فایل ارسال نکنید.');
+  if (slotMeta.asset === 'video') {
+    assert(assetType === 'video', 422, 'VIDEO_REQUIRED', 'این جایگاه به فایل ویدیویی نیاز دارد.');
+  }
+  if (slotMeta.asset === 'image') {
+    assert(assetType === 'image', 422, 'IMAGE_REQUIRED', 'این جایگاه به تصویر نیاز دارد.');
+  }
+  // Owner rules: upload caps and local files are stored with the campaign so a
+  // rejection can delete them from the host.
+  if (req.file) {
+    const limitMb = assetType === 'video' ? adPolicy.maxVideoMb : adPolicy.maxImageKb / 1024;
+    assert(req.file.size / (1024 * 1024) <= limitMb, 422, 'CREATIVE_TOO_LARGE',
+      assetType === 'video'
+    ? `حجم ویدیو حداکثر ${adPolicy.maxVideoMb} مگابایت است.`
+    : `حجم تصویر حداکثر ${adPolicy.maxImageKb} کیلوبایت است.`);
+    if (assetType === 'image') assert(req.file.size / 1024 <= adPolicy.maxImageKb, 422, 'IMAGE_TOO_LARGE', `حجم تصویر حداکثر ${adPolicy.maxImageKb} کیلوبایت است.`);
+  }
+  if (adPolicy.linkAllowlist.length && targetUrl) {
+    const host = (() => { try { return new URL(targetUrl).hostname.toLowerCase(); } catch { return ''; } })();
+    const allowed = adPolicy.linkAllowlist.some((entry) => host === entry || host.endsWith(`.${entry.replace(/^\*\./, '')}`));
+    assert(allowed, 422, 'LINK_NOT_ALLOWED', 'دامنه مقصد در فهرست مجاز تنظیمات تبلیغات نیست.');
+  }
+
+  if (isEdit && !req.file && existing && creativeUrl === existing.creative_url && slotMetaAsset === adSettingsLib.placementMeta(existing.placement)?.asset) creativeLocalPath = existing.creative_local_path || null;
+  return { placements, placement, adPolicy, campaignName, headline, body, budget, startsAt, endsAt, skipAfter, targetUrl, clickMode, landingMode, buttons, telegramPostText, creativeUrl, assetType, creativeLocalPath, slotMeta, bid };
+}
+
+app.post('/api/advertiser/campaigns/:adId/edit', requireUser, requireRole('advertiser'), upload.single('creative'), asyncRoute(async (req,res) => {
+  let uploadedPath=req.file?.path || null;
+  try {
+    const rows=await query('SELECT * FROM ads WHERE public_id=:id AND advertiser_id=:userId AND owner_campaign=FALSE AND deleted_at IS NULL',{id:req.params.adId,userId:req.user.id});
+    assert(rows[0],404,'AD_NOT_FOUND','کمپین پیدا نشد.');
+    const input=await validateAdvertiserCampaign(req,{isEdit:true,existing:rows[0]});
+    const result=await adEdits.submit(req.params.adId,req.user.id,rows[0],input);
+    uploadedPath=null;
+    res.status(201).json(result);
+  } finally { if(uploadedPath) await fs.promises.unlink(uploadedPath).catch(()=>{}); }
+}));
+
+app.delete('/api/advertiser/campaigns/:adId/edit/:revisionId', requireUser, requireRole('advertiser'), asyncRoute(async (req,res) => {
+  res.json(await adEdits.cancel(req.params.adId,req.user.id,req.params.revisionId));
+}));
+
 app.post(
   '/api/advertiser/campaigns',
   requireUser,
@@ -1335,67 +1430,7 @@ app.post(
   asyncRoute(async (req, res) => {
     let uploadedPath = req.file?.path || null;
     try {
-      const placements = parsePlacements(req.body || {});
-      const placement = placements[0];
-      const adPolicy = adSettingsLib.adPolicy(await adPlatform.readSettings().catch(() => ({ ...adSettingsLib.DEFAULTS })));
-      const campaignName = asString(req.body?.campaignName, 'نام کمپین', { min: 3, max: 180 });
-      const headline = normalizeAdHeadline(req.body?.headline, adSettingsLib.placementMeta(placement).asset, campaignName);
-      const body = asString(req.body?.body, 'متن تبلیغ', { max: 1000, optional: true });
-      const budget = String(req.body?.budget ?? '').trim();
-      const budgetCents = moneyCents(budget);
-      assert(budgetCents >= 100n, 422, 'BUDGET_TOO_LOW', 'حداقل بودجه یک ریال است.');
-      const startsAt = asDate(req.body?.startsAt, 'زمان شروع');
-      const endsAt = asDate(req.body?.endsAt, 'زمان پایان');
-      assert(endsAt > startsAt, 422, 'INVALID_CAMPAIGN_DATES', 'زمان پایان باید بعد از شروع باشد.');
-      assert(startsAt.getTime() >= Date.now() - 5 * 60_000, 422, 'CAMPAIGN_START_IN_PAST', 'زمان شروع نمی‌تواند در گذشته باشد.');
-      assert(endsAt.getTime() - startsAt.getTime() <= 180 * 86400_000, 422, 'CAMPAIGN_TOO_LONG', 'مدت کمپین نمی‌تواند بیشتر از ۱۸۰ روز باشد.');
-      const skipAfter = Math.round(asPositiveNumber(req.body?.skipAfterSeconds ?? 5, 'زمان رد کردن', { min: 0, max: 30 }));
-      let targetUrl = asHttpUrl(req.body?.targetUrl, 'نشانی مقصد', { optional: placement !== 'link_file_button', httpsOnly: isProduction });
-      const clickMode = placement === 'link_file_button' ? asEnum(req.body?.telegramClickMode || 'tracked', 'شیوهٔ هدایت', ['tracked','direct']) : 'tracked';
-      const landingMode = placement === 'link_file_button' ? 'intermediate' : asEnum(req.body?.landingMode || 'intermediate', 'شیوهٔ هدایت', ['intermediate','direct']);
-      if (landingMode === 'direct') assert(targetUrl, 422, 'TARGET_REQUIRED', 'برای هدایت مستقیم نشانی مقصد لازم است.');
-      if (placement === 'link_file_button') { targetUrl = telegramTarget(targetUrl); if (clickMode === 'tracked') trackedOrigin(); assert(headline.length <= 64, 422, 'BUTTON_TEXT_TOO_LONG', 'عنوان دکمه حداکثر ۶۴ نویسه است.'); }
-      const buttons = parseButtons(req.body?.telegramButtons);
-      const telegramPostText = asString(req.body?.telegramPostText, 'متن صفحه واسط', { max: 5000, optional: true });
-
-      let creativeUrl;
-      let assetType;
-      let creativeLocalPath = null;
-      if (req.file) {
-        const appUrl = String(process.env.APP_URL || '').replace(/\/$/, '');
-        creativeUrl = `${appUrl}/uploads/${encodeURIComponent(req.file.filename)}`;
-        creativeLocalPath = req.file.filename;
-        assetType = req.file.mimetype.startsWith('video/') ? 'video' : 'image';
-      } else if (['text','link'].includes(adSettingsLib.placementMeta(placement).asset)) {
-        creativeUrl = ''; assetType = 'image';
-      } else {
-        creativeUrl = asHttpUrl(req.body?.creativeUrl, 'فایل تبلیغ', { httpsOnly: isProduction });
-        assetType = asEnum(req.body?.assetType, 'نوع فایل', ['video', 'image']);
-      }
-      const slotMeta = adSettingsLib.placementMeta(placement);
-      const bid = normalizeBid(req.body?.bidMultiplier, placement, adPolicy.maxPriorityMultiplier);
-      if (['text','link'].includes(slotMeta.asset)) assert(!req.file, 422, 'TEXT_ONLY', 'برای تبلیغ متنی فایل ارسال نکنید.');
-      if (slotMeta.asset === 'video') {
-        assert(assetType === 'video', 422, 'VIDEO_REQUIRED', 'این جایگاه به فایل ویدیویی نیاز دارد.');
-      }
-      if (slotMeta.asset === 'image') {
-        assert(assetType === 'image', 422, 'IMAGE_REQUIRED', 'این جایگاه به تصویر نیاز دارد.');
-      }
-      // Owner rules: upload caps and local files are stored with the campaign so a
-      // rejection can delete them from the host.
-      if (req.file) {
-        const limitMb = assetType === 'video' ? adPolicy.maxVideoMb : adPolicy.maxImageKb / 1024;
-        assert(req.file.size / (1024 * 1024) <= limitMb, 422, 'CREATIVE_TOO_LARGE',
-          assetType === 'video'
-            ? `حجم ویدیو حداکثر ${adPolicy.maxVideoMb} مگابایت است.`
-            : `حجم تصویر حداکثر ${adPolicy.maxImageKb} کیلوبایت است.`);
-        if (assetType === 'image') assert(req.file.size / 1024 <= adPolicy.maxImageKb, 422, 'IMAGE_TOO_LARGE', `حجم تصویر حداکثر ${adPolicy.maxImageKb} کیلوبایت است.`);
-      }
-      if (adPolicy.linkAllowlist.length && targetUrl) {
-        const host = (() => { try { return new URL(targetUrl).hostname.toLowerCase(); } catch { return ''; } })();
-        const allowed = adPolicy.linkAllowlist.some((entry) => host === entry || host.endsWith(`.${entry.replace(/^\*\./, '')}`));
-        assert(allowed, 422, 'LINK_NOT_ALLOWED', 'دامنه مقصد در فهرست مجاز تنظیمات تبلیغات نیست.');
-      }
+      const { placements, placement, adPolicy, campaignName, headline, body, budget, startsAt, endsAt, skipAfter, targetUrl, clickMode, landingMode, buttons, telegramPostText, creativeUrl, assetType, creativeLocalPath, slotMeta, bid } = await validateAdvertiserCampaign(req);
 
       const publicId = crypto.randomUUID();
       const created = await withTransaction(async (connection) => {
@@ -2239,6 +2274,15 @@ app.delete('/api/admin/ads/campaigns/:adId', requireAdmin, requireAdminCsrf, asy
 }));
 
 /** Approve/reject/pause a campaign. Rejection refunds unspent budget and purges uploads. */
+app.post('/api/admin/ads/campaigns/:adId/edit-review', requireAdmin, requireAdminCsrf, asyncRoute(async (req,res) => {
+  const revisionId=asString(req.body?.revisionId,'شناسه ویرایش',{min:36,max:36});
+  const decision=asEnum(req.body?.decision,'نتیجه بررسی',['approve','reject']);
+  const note=typeof req.body?.note === 'string' ? req.body.note.trim().slice(0,255) : '';
+  const result=await adEdits.review(req.params.adId,revisionId,decision,note);
+  await query("INSERT INTO admin_events (kind,title,detail,ad_public_id) VALUES ('ad',:title,:detail,:id)",{title:decision==='approve'?'ویرایش کمپین تأیید شد':'ویرایش کمپین رد شد',detail:note || revisionId,id:req.params.adId}).catch(()=>{});
+  res.json(result);
+}));
+
 app.post('/api/admin/ads/campaigns/:adId/review', requireAdmin, requireAdminCsrf, asyncRoute(async (req, res) => {
   const status = asEnum(req.body?.status, 'وضعیت', ['active', 'rejected', 'paused', 'completed']);
   const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 255) : '';

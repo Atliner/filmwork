@@ -189,7 +189,7 @@ const store = {
                     COUNT(*) AS advertisers,
                     SUM(created_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 30 DAY)) AS newThisMonth
              FROM users WHERE status = 'active'`), {}),
-      safe('ads', () => count(`SELECT COUNT(*) AS total, SUM(status = 'pending') AS pending,
+      safe('ads', () => count(`SELECT COUNT(*) AS total, SUM(status = 'pending' OR EXISTS (SELECT 1 FROM ad_campaign_edits e WHERE e.ad_id=ads.id)) AS pending,
                     SUM(status = 'active') AS active, COALESCE(SUM(spent), 0) AS spent FROM ads`), {}),
       safe('views', () => count(`SELECT COALESCE(SUM(view_count), 0) AS total,
                     COALESCE(SUM(CASE WHEN last_viewed_at >= DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 7 DAY)

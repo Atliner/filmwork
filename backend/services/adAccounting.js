@@ -58,6 +58,8 @@ async function changeCampaignStatus(publicId, nextStatus) {
     );
     const ad = rows[0];
     assert(ad, 404, 'AD_NOT_FOUND', 'تبلیغ پیدا نشد.');
+    const [edits] = await connection.execute('SELECT revision_id FROM ad_campaign_edits WHERE ad_id=:id', {id:ad.id});
+    assert(!edits.length, 409, 'EDIT_PENDING', 'ابتدا درخواست ویرایش را بررسی کنید.');
     if (ad.status === nextStatus) return { updated: false, status: ad.status, refunded: 0 };
     if (['rejected', 'completed'].includes(ad.status)) {
       throw new AppError(409, 'CAMPAIGN_TERMINAL', 'کمپین پایان‌یافته یا ردشده دوباره فعال نمی‌شود.');
@@ -86,7 +88,7 @@ async function settleExpiredCampaigns(advertiserId = null) {
     const [rows] = await connection.execute(
       `SELECT * FROM ads
        WHERE status IN ('pending', 'active', 'paused') AND deleted_at IS NULL
-         AND ends_at <= UTC_TIMESTAMP(3) ${advertiserFilter}
+         AND ends_at <= UTC_TIMESTAMP(3) AND NOT EXISTS (SELECT 1 FROM ad_campaign_edits edit WHERE edit.ad_id=ads.id) ${advertiserFilter}
        ORDER BY id ASC LIMIT 100 FOR UPDATE`,
       params,
     );
@@ -111,6 +113,9 @@ async function deleteCampaignLocked(connection, publicId, advertiserId = null, {
   );
   const ad = rows[0];
   assert(ad && (advertiserId === null || (!Number(ad.owner_campaign || 0) && String(ad.advertiser_id) === String(advertiserId))), 404, 'AD_NOT_FOUND', 'کمپین پیدا نشد.');
+  const [edits] = await connection.execute('SELECT payload FROM ad_campaign_edits WHERE ad_id=:id', {id:ad.id});
+  const edit = edits[0] ? require('./adEdits').decode(edits[0].payload) : null;
+  const pendingLocalPath = edit?.creativeLocalPath !== ad.creative_local_path ? edit?.creativeLocalPath : null;
   const refund = await refundUnspent(connection, ad, 'campaign_deleted');
   await connection.execute(`INSERT INTO ad_financial_archive (campaign_public_id,advertiser_id,owner_campaign,primary_placement,currency,budget,spent,status_at_deletion,created_at,deleted_at)
     SELECT public_id,advertiser_id,owner_campaign,placement,COALESCE((SELECT currency FROM advertiser_wallets WHERE user_id=ads.advertiser_id),(SELECT currency FROM ad_placement_prices WHERE placement=ads.placement),'IRR'),budget,spent,status,created_at,COALESCE(deleted_at,UTC_TIMESTAMP(3)) FROM ads WHERE id=:id`, { id:ad.id });
@@ -119,11 +124,12 @@ async function deleteCampaignLocked(connection, publicId, advertiserId = null, {
   await connection.execute('UPDATE wallet_transactions SET campaign_public_id=:publicId, ad_id=NULL WHERE ad_id=:id', { id:ad.id, publicId });
   await connection.execute("DELETE FROM admin_events WHERE kind='ad' AND (ad_public_id=:publicId OR detail=:publicId)", {publicId});
   await connection.execute('DELETE FROM ads WHERE id = :id', { id: ad.id });
-  return { deleted: true, ...refund, localPath:ad.creative_local_path || null };
+  return { deleted: true, ...refund, localPath:ad.creative_local_path || null, pendingLocalPath:pendingLocalPath || null };
 }
 async function deleteCampaign(publicId, advertiserId = null, options = {}) {
-  const {localPath, ...result} = await withTransaction((connection) => deleteCampaignLocked(connection, publicId, advertiserId, options), { isolationLevel: 'READ COMMITTED' });
+  const {localPath, pendingLocalPath, ...result} = await withTransaction((connection) => deleteCampaignLocked(connection, publicId, advertiserId, options), { isolationLevel: 'READ COMMITTED' });
   if (localPath) await require('./adPlatform').deleteCreativeFile(localPath);
+  if (pendingLocalPath) await require('./adPlatform').deleteCreativeFile(pendingLocalPath);
   return result;
 }
 

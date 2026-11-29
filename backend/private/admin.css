@@ -777,3 +777,7 @@ table.data .muted { color: var(--muted); font-size: 10.5px; }
 .campaign-timezone,.creative-dimensions { display:block;color:var(--muted);font-size:11px;line-height:1.8; }
 .campaign-timezone { margin-bottom:14px; }
 @media (max-width:620px) { .campaign-dates { grid-template-columns:minmax(0,1fr); } }
+.ad-edit-review { margin:12px 0;padding:12px;border:1px solid #b28a48;border-radius:10px;overflow-wrap:anywhere;font-size:12px;line-height:1.8; }
+.ad-edit-review summary { font-weight:800;cursor:pointer; }
+.ad-edit-review p { margin:5px 0;white-space:pre-wrap; }
+.ad-edit-preview { display:block;max-width:300px;max-height:170px;width:auto;height:auto;margin:8px 0;object-fit:contain;background:#111; }
