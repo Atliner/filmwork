@@ -124,7 +124,7 @@ jobs:
           result=$?
           cat /tmp/mysql-test-output
           if [ "$result" -ne 0 ]; then
-            message=$(python3 -c 's=open("/tmp/mysql-test-output").read()[-12000:]; print(s.replace("%", "%25").replace(chr(13), "%0D").replace(chr(10), "%0A"))')
+            message=$(python3 -c 'import re; s=open("/tmp/mysql-test-output").read(); failures=re.findall(r"not ok [^\n]+(?:\n(?!# Subtest:|ok [0-9]+|not ok [0-9]+).*){0,30}",s); s=chr(10).join(failures) or s[-3000:]; print(s[:3500].replace("%","%25").replace(chr(13),"%0D").replace(chr(10),"%0A"))')
             echo "::error::$message"
             exit "$result"
           fi
