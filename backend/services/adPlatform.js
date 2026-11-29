@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const { query, withTransaction } = require('../config/db');
 const { AppError, assert } = require('../lib/errors');
+const { normalizeAdHeadline } = require('../lib/adHeadline');
 const {
   PLACEMENTS,
   GROUPS,
@@ -16,6 +17,7 @@ const {
   mergeSettings,
   adPolicy,
   placementMeta,
+  placementLabel,
   placementGroup,
   buildSettingsUpdate,
 } = require('./adSettings');
@@ -52,7 +54,8 @@ async function readPlacements() {
     return {
       placement: meta.placement,
       group: row.slot_group || meta.group,
-      label: row.display_name_fa || meta.label,
+      label: placementLabel(meta.placement, row.display_name_fa),
+      dimensions: meta.dimensions || null,
       asset: meta.asset,
       order: Number(row.display_order || meta.order),
       enabled: row.is_enabled === undefined ? false : Boolean(row.is_enabled),
@@ -124,7 +127,7 @@ async function listCampaigns({ status = '', owner = '', limit = 200 } = {}) {
   const where = ['a.deleted_at IS NULL'];
   const params = { limit: Math.min(500, Math.max(1, Number(limit) || 200)) };
   if (status && ['pending', 'active', 'paused', 'completed', 'rejected'].includes(status)) {
-    where.push('a.status = :status');
+    where.push(status === 'pending' ? "(a.status = :status OR e.ad_id IS NOT NULL)" : 'a.status = :status');
     params.status = status;
   }
   if (owner === 'owner') where.push('a.owner_campaign = TRUE');
@@ -133,14 +136,14 @@ async function listCampaigns({ status = '', owner = '', limit = 200 } = {}) {
     `SELECT a.public_id, a.campaign_name, a.headline, a.body, a.placement, a.asset_type,
             a.creative_url, a.creative_local_path, a.target_url, a.telegram_click_mode, a.landing_mode, a.budget, a.spent, a.status,
             a.owner_campaign, a.review_note, a.reviewed_at, a.duration_seconds, a.skip_after_seconds,
-            a.starts_at, a.ends_at, a.created_at,
+            a.starts_at, a.ends_at, a.created_at, e.revision_id, e.payload AS edit_payload,
             (SELECT GROUP_CONCAT(ap.placement ORDER BY ap.placement SEPARATOR ',') FROM ad_campaign_placements ap WHERE ap.ad_id = a.id) AS placements,
             u.account_name, u.tg_username,
             (SELECT COUNT(*) FROM ad_events e WHERE e.ad_id = a.id AND e.event_type = 'impression') AS impressions,
             (SELECT COUNT(*) FROM ad_events e WHERE e.ad_id = a.id AND e.event_type = 'click') AS clicks
-     FROM ads a JOIN users u ON u.id = a.advertiser_id
+     FROM ads a JOIN users u ON u.id = a.advertiser_id LEFT JOIN ad_campaign_edits e ON e.ad_id=a.id
      WHERE ${where.join(' AND ')}
-     ORDER BY FIELD(a.status, 'pending', 'active', 'paused', 'rejected', 'completed'), a.created_at DESC
+     ORDER BY (e.ad_id IS NOT NULL) DESC, FIELD(a.status, 'pending', 'active', 'paused', 'rejected', 'completed'), a.created_at DESC
      LIMIT :limit`,
     params,
   );
@@ -162,6 +165,7 @@ async function listCampaigns({ status = '', owner = '', limit = 200 } = {}) {
     spent: Number(row.spent),
     status: row.status,
     ownerCampaign: Boolean(row.owner_campaign),
+    edit: row.revision_id ? {revisionId:row.revision_id, ...require('./adEdits').decode(row.edit_payload)} : null,
     reviewNote: row.review_note,
     reviewedAt: row.reviewed_at,
     durationSeconds: row.duration_seconds,
@@ -214,7 +218,7 @@ async function createOwnerCampaign(payload) {
   const placement = placements[0], meta = placementMeta(placement);
   const bid = normalizeBid(payload.bidMultiplier, placement, policy.maxPriorityMultiplier);
   const campaignName = asString(payload.campaignName, 'نام کمپین', { min:3, max:180 });
-  const headline = asString(payload.headline, 'عنوان تبلیغ', { min:3, max:180 });
+  const headline = normalizeAdHeadline(payload.headline, meta.asset, campaignName);
   const body = asString(payload.body, 'متن تبلیغ', { max:1000, optional:true });
   let targetUrl = asHttpUrl(payload.targetUrl, 'نشانی مقصد', { optional:placement !== 'link_file_button' });
   const clickMode = placement === 'link_file_button' ? asEnum(payload.telegramClickMode || 'tracked', 'شیوهٔ هدایت', ['tracked','direct']) : 'tracked';
@@ -283,7 +287,7 @@ async function purgeRejectedCreatives() {
 async function adDashboard() {
   const [totals] = await query(
     `SELECT COUNT(*) AS campaigns,
-            SUM(status = 'pending') AS pending,
+            SUM(status = 'pending' OR EXISTS (SELECT 1 FROM ad_campaign_edits e WHERE e.ad_id=ads.id)) AS pending,
             SUM(status = 'active') AS active,
             SUM(owner_campaign = TRUE) AS ownerCampaigns,
             COALESCE(SUM(spent), 0) + (SELECT COALESCE(SUM(spent),0) FROM ad_financial_archive) AS spent

@@ -19,3 +19,14 @@ test('pause only accepts image and download offers separate video and image slot
   assert.equal(adPolicy(mergeSettings()).maxPriorityMultiplier, 10);
   assert.equal(adPolicy(mergeSettings([{key:'ads.max_priority_multiplier',value:'4'}])).maxPriorityMultiplier, 4);
 });
+
+test('each visual placement exposes dimensions and legacy sizes are not shown as labels', () => {
+  const {PLACEMENTS,placementLabel} = require('../services/adSettings');
+  for (const meta of PLACEMENTS) {
+    if (meta.asset === 'video') assert.deepEqual(meta.dimensions,{width:1920,height:1080});
+    if (meta.asset === 'image') assert.deepEqual(meta.dimensions,{width:1200,height:200});
+    if (['text','link'].includes(meta.asset)) assert.equal(meta.dimensions,undefined);
+  }
+  assert.equal(placementLabel('banner_pause','بنر توقف (۳۰۰×۲۵۰)'),'بنر توقف');
+  assert.equal(placementLabel('banner_pause','بنر سفارشی'),'بنر سفارشی');
+});

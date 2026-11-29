@@ -101,6 +101,14 @@
     }
   }
 
+  function safeTelegramBotUrl(value) {
+    try {
+      const url = new URL(String(value || ''));
+      if (url.protocol !== 'https:' || url.hostname !== 't.me' || url.port || url.username || url.password || url.search || url.hash || !/^\/[A-Za-z0-9_]{5,32}$/.test(url.pathname)) return '';
+      return safeUrl(url.href);
+    } catch { return ''; }
+  }
+
   function firstLetter(value) {
     return [...String(value || 'م').trim()][0] || 'م';
   }
@@ -134,6 +142,11 @@
     } catch {
       return '—';
     }
+  }
+
+  function formatDateTime(value) {
+    if (!value) return '—';
+    try { return new Intl.DateTimeFormat('fa-IR', { dateStyle:'medium', timeStyle:'short' }).format(new Date(value)); } catch { return '—'; }
   }
 
   function apiErrorMessage(error) {
@@ -1148,7 +1161,8 @@
       if (!ad || version !== state.routeVersion || !host) return;
       const image = !placement.startsWith('text_') && safeUrl(ad.creativeUrl);
       if (!placement.startsWith('text_') && !image) return;
-      host.innerHTML = `<a class="page-ad ${image ? 'page-ad--banner' : 'page-ad--text'}" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener noreferrer" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span class="page-ad-label">تبلیغ</span>${image ? `<img src="${image}" loading="lazy" alt="">` : ''}<span class="page-ad-copy"><strong>${escapeHtml(ad.headline)}</strong>${ad.body ? `<span>${escapeHtml(ad.body)}</span>` : ''}</span><b aria-hidden="true">↗</b></a>`;
+      const content = image ? `<img src="${image}" loading="lazy" alt="${escapeHtml(ad.headline || 'بنر تبلیغاتی')}">` : `<span class="page-ad-copy"><strong>${escapeHtml(ad.headline)}</strong>${ad.body ? `<span>${escapeHtml(ad.body)}</span>` : ''}</span><b aria-hidden="true">↗</b>`;
+      host.innerHTML = `<a class="page-ad ${image ? 'page-ad--banner' : 'page-ad--text'}" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener noreferrer" aria-label="${escapeHtml(ad.headline || 'مشاهده تبلیغ')}" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span class="page-ad-label">تبلیغ</span>${content}</a>`;
       pageAdCleanups.push(observeAdImpression(ad, image ? $('img', host) : $('a', host)));
     } catch { /* Content remains usable when the ad server is unavailable. */ }
   }
@@ -1185,7 +1199,7 @@
       const media = ad.assetType === 'video'
         ? `<video class="player-ad-video" src="${safeUrl(ad.creativeUrl)}" playsinline controls></video>`
         : `<img class="player-ad-image" src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline)}">`;
-      host.innerHTML = `<div class="player-ad-stage" role="region" aria-label="تبلیغ"><span class="player-ad-label">تبلیغ</span>${media}<a class="player-ad-link" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">${escapeHtml(ad.headline)} ↗</a><button class="player-ad-skip" type="button" disabled>رد کردن</button></div>`;
+      host.innerHTML = `<div class="player-ad-stage" role="region" aria-label="تبلیغ"><span class="player-ad-label">تبلیغ</span>${media}<a class="player-ad-link" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">${escapeHtml(ad.headline || 'مشاهده تبلیغ')} ↗</a><button class="player-ad-skip" type="button" disabled>رد کردن</button></div>`;
       const creative = $('.player-ad-video', host);
       const image = $('.player-ad-image', host);
       const skip = $('.player-ad-skip', host);
@@ -1250,9 +1264,7 @@
       const media = ad.assetType === 'video'
         ? `<video src="${safeUrl(ad.creativeUrl)}" muted autoplay playsinline loop></video>`
         : `<img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline)}">`;
-      host.innerHTML = placement === 'banner_pause'
-        ? `<a class="pause-ad-card" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span>تبلیغ</span>${media}<strong>${escapeHtml(ad.headline)}</strong></a>`
-        : `<a class="timed-banner" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">${media}<div><small>پیشنهاد ویژه</small><strong>${escapeHtml(ad.headline)}</strong><p>${escapeHtml(ad.body || '')}</p></div><b>مشاهده</b></a>`;
+      host.innerHTML = `<a class="full-ad-banner ${placement === 'banner_pause' ? 'pause-ad-card' : ''}" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" aria-label="${escapeHtml(ad.headline || 'مشاهده تبلیغ')}" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span>تبلیغ</span>${media}</a>`;
       host._adCleanup = observeAdImpression(ad, $('video, img', host));
       player.cleanup.push(() => clearAdSlot(host));
     } catch {
@@ -1318,20 +1330,25 @@
     const data = await api('/advertiser/profile');
     if (version !== state.routeVersion) return;
     const prices = state.config.placementPrices || [];
+    state.advertiserCampaigns = data.campaigns;
     const typeLabels = { video:'ویدیو', image:'تصویر / بنر', text:'متن', link:'دکمهٔ زیر فایل تلگرام' };
     const availableTypes = [...new Set(prices.map((price) => price.asset))];
     const typeOptions = availableTypes.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabels[type] || type)}</option>`).join('');
-    const priceCards = prices.map((price) => `<label class="price-card" data-slot-type="${escapeHtml(price.asset)}" hidden><input type="checkbox" name="placements" value="${escapeHtml(price.placement)}"><strong>${escapeHtml(price.label)}</strong><span>تعرفهٔ پایه: ${formatMoney(price.cpm, price.currency)} / ${price.group === 'link' ? 'هزار ارسال فایل' : 'هزار نمایش'}</span></label>`).join('');
+    const priceCards = prices.map((price) => `<label class="price-card" data-slot-type="${escapeHtml(price.asset)}" hidden><input type="checkbox" name="placements" value="${escapeHtml(price.placement)}"><strong>${escapeHtml(price.label)}</strong><span>تعرفهٔ پایه: ${formatMoney(price.cpm, price.currency)} / ${price.group === 'link' ? 'هزار ارسال فایل' : 'هزار نمایش'}</span>${price.dimensions ? `<small class="creative-dimensions">ابعاد طراحی: ${formatNumber(price.dimensions.width)} × ${formatNumber(price.dimensions.height)} پیکسل</small>` : ''}</label>`).join('');
     const statusLabels = { active: 'فعال', paused: 'متوقف', pending: 'در بررسی', rejected: 'ردشده', completed: 'پایان‌یافته', cancelled: 'لغوشده' };
     const campaigns = data.campaigns.length ? data.campaigns.map((campaign) => {
       const percent = campaign.budget > 0 ? Math.min(100, (campaign.spent / campaign.budget) * 100) : 0;
       return `<article class="campaign-card">
         <div class="campaign-creative">${campaign.creativeUrl ? (campaign.assetType === 'video' ? `<video src="${safeUrl(campaign.creativeUrl)}" muted preload="metadata"></video>` : `<img src="${safeUrl(campaign.creativeUrl)}" alt="">`) : '<span>AD</span>'}<i class="status-dot status-${escapeHtml(campaign.status)}"></i></div>
         <div class="campaign-main"><div class="campaign-title"><div><h3>${escapeHtml(campaign.name)}</h3><p>${escapeHtml(campaign.headline)}</p></div><span class="status-pill status-${escapeHtml(campaign.status)}">${escapeHtml(statusLabels[campaign.status] || campaign.status)}</span></div>
+          ${campaign.edit ? '<p class="muted">ویرایش در انتظار تأیید است؛ کمپین تا بررسی متوقف می‌ماند.</p>' : ''}
+          ${campaign.reviewNote ? `<p class="muted">${escapeHtml(campaign.reviewNote)}</p>` : ''}
           <p class="muted">جایگاه‌ها: ${escapeHtml((campaign.placements || [campaign.placement]).map((key) => prices.find((price) => price.placement === key)?.label || key).join('، '))}</p><div class="campaign-metrics"><span><b>${formatNumber(campaign.impressions)}</b> نمایش</span><span>${campaign.placement === 'link_file_button' && campaign.telegramClickMode === 'direct' ? 'کلیک مستقیم قابل ثبت نیست' : `<b>${formatNumber(campaign.clicks)}</b> کلیک`}</span><span><b>${formatNumber(campaign.completes)}</b> پایان</span><span><b>${formatNumber(campaign.skips)}</b> رد</span><span><b>${formatMoney(campaign.spent)}</b> هزینه</span></div>
-          <div class="budget-progress"><i><b style="width:${percent.toFixed(1)}%"></b></i><small>${formatNumber(percent.toFixed(0))}٪ بودجه · تا ${formatDate(campaign.endsAt)}</small></div>
+          <div class="budget-progress"><i><b style="width:${percent.toFixed(1)}%"></b></i><small>${formatNumber(percent.toFixed(0))}٪ بودجه · ${formatDateTime(campaign.startsAt)} تا ${formatDateTime(campaign.endsAt)}</small></div>
         </div>
-        ${['active', 'paused'].includes(campaign.status) ? `<button type="button" class="campaign-toggle" data-campaign-status="${campaign.status === 'active' ? 'paused' : 'active'}" data-campaign-id="${escapeHtml(campaign.id)}">${campaign.status === 'active' ? 'توقف' : 'ادامه'}</button>` : ''}
+        ${['active', 'paused'].includes(campaign.status) && !campaign.edit ? `<button type="button" class="campaign-toggle" data-campaign-status="${campaign.status === 'active' ? 'paused' : 'active'}" data-campaign-id="${escapeHtml(campaign.id)}">${campaign.status === 'active' ? 'توقف' : 'ادامه'}</button>` : ''}
+        ${['active','paused','pending'].includes(campaign.status) && !campaign.edit ? `<button type="button" class="campaign-toggle" data-campaign-edit="${escapeHtml(campaign.id)}">ویرایش</button>` : ''}
+        ${campaign.edit ? `<button type="button" class="campaign-toggle" data-edit-cancel="${escapeHtml(campaign.id)}" data-revision="${escapeHtml(campaign.edit.revisionId)}">لغو درخواست ویرایش</button>` : ''}
         <button type="button" class="campaign-toggle campaign-delete" data-campaign-delete="${escapeHtml(campaign.id)}">حذف کمپین</button>
       </article>`;
     }).join('') : '<p style="color:#71717a;font-size:12px">هنوز کمپینی ساخته نشده است.</p>';
@@ -1351,27 +1368,30 @@
       </div>
       <div class="hub-layout">
         <section class="surface-panel campaigns-panel"><h2>کمپین‌های من</h2><div class="campaign-list">${campaigns}</div></section>
-        <section class="surface-panel" id="new-campaign"><h2>ساخت کمپین</h2><form id="campaign-form">
+        <section class="surface-panel" id="new-campaign"><h2 data-campaign-form-title>ساخت کمپین</h2><p class="muted" data-edit-help hidden>ارسال ویرایش پخش را متوقف می‌کند. تغییر بودجه و تعرفه‌های روز هنگام تأیید اعمال می‌شود؛ پس از تأیید، کمپین باید دوباره فعال شود.</p><form id="campaign-form">
           <label class="form-field"><span>۱. نوع محتوای تبلیغ</span><select class="form-select" name="creativeType" required><option value="">نوع محتوا را انتخاب کنید</option>${typeOptions}</select></label>
-          <fieldset class="campaign-placements"><legend>۲. جایگاه‌های نمایش</legend><p data-slot-prompt>ابتدا نوع محتوا را انتخاب کنید.</p><div class="price-cards">${priceCards}</div><small>می‌توانید چند جایگاه انتخاب کنید؛ بودجه بین آن‌ها مشترک است.</small></fieldset>
+          <fieldset class="campaign-placements"><legend>۲. جایگاه‌های نمایش</legend><p data-slot-prompt>ابتدا نوع محتوا را انتخاب کنید.</p><div class="price-cards">${priceCards}</div><small>می‌توانید چند جایگاه انتخاب کنید؛ بودجه بین آن‌ها مشترک است. اندازه‌ها کادر طراحی‌اند و با عرض صفحه تغییر می‌کنند. نسبت را رعایت کنید؛ نشان تبلیغ و کنترل‌های پلیر ممکن است روی گوشه‌ها باشند.</small></fieldset>
           <label class="form-field"><span>نام داخلی کمپین</span><input class="form-input" name="campaignName" minlength="3" maxlength="180" required></label>
-          <label class="form-field"><span>عنوان قابل نمایش</span><input class="form-input" name="headline" minlength="3" maxlength="180" required></label>
+          <label class="form-field"><span>عنوان قابل نمایش <small data-headline-note>(اختیاری)</small></span><input class="form-input" name="headline" minlength="3" maxlength="180"><small>برای دکمهٔ تلگرام، اگر خالی بماند نام کمپین استفاده می‌شود.</small></label>
           <label class="form-field"><span>توضیح کوتاه</span><textarea class="form-textarea" name="body" maxlength="1000"></textarea></label>
-          <label class="form-field"><span>بودجهٔ مشترک (ریال)</span><input class="form-input" name="budget" type="number" min="1" required><small>مبلغ یک‌بار رزرو می‌شود؛ حداقل بودجه باید حداقل به اندازهٔ بالاترین حداقل جایگاه‌های انتخابی باشد.</small></label>
+          <label class="form-field"><span>بودجهٔ مشترک (ریال)</span><input class="form-input" name="budget" type="number" min="1" step="0.01" required><small>مبلغ یک‌بار رزرو می‌شود؛ حداقل بودجه باید حداقل به اندازهٔ بالاترین حداقل جایگاه‌های انتخابی باشد.</small></label>
           <label class="form-field" data-creative-field><span>نشانی HTTPS فایل تبلیغ</span><input class="form-input" name="creativeUrl" type="url" inputmode="url" required placeholder="https://cdn.example.com/ad.mp4"></label>
+          <label class="form-field" data-upload-field hidden><span>یا فایل جدید تبلیغ</span><input class="form-input" type="file" name="creative" accept="video/mp4,video/webm,image/jpeg,image/png,image/webp"><small>با انتخاب فایل جدید، نشانی فایل نادیده گرفته می‌شود.</small></label>
           <label class="form-field" data-bid-field><span>ضریب پیشنهاد (اولویت نمایش)</span><input class="form-input" name="bidMultiplier" type="range" min="1" max="${escapeHtml(state.config.maxPriorityMultiplier || 10)}" step="0.01" value="1" required><output data-bid-value>۱×</output><small>تعرفهٔ هر هزار نمایش برابر تعرفهٔ پایه × ضریب است. ضریب بالاتر احتمال انتخاب را بیشتر می‌کند.</small></label>
+          <label class="form-field" data-skip-field hidden><span>زمان امکان رد کردن ویدیو (ثانیه)</span><input class="form-input" name="skipAfterSeconds" type="number" min="0" max="30" value="5"></label>
           <label class="form-field"><span>نشانی مقصد</span><input class="form-input" name="targetUrl" type="url" inputmode="url" placeholder="https://…"></label>
           <label class="form-field" data-landing-mode hidden><span>پس از کلیک</span><select class="form-select" name="landingMode"><option value="direct">مستقیم به مقصد (با ثبت کلیک)</option><option value="intermediate">صفحهٔ واسط سایت، سپس مقصد</option></select></label>
           <label class="form-field" data-telegram-mode hidden><span>شیوهٔ باز شدن دکمهٔ ربات</span><select class="form-select" name="telegramClickMode"><option value="tracked">از طریق سایت · با ثبت کلیک</option><option value="direct">مستقیم به تلگرام · بدون آمار کلیک</option></select><small>نشانی مقصد باید لینک کانال یا ربات در t.me باشد. هزینه بر اساس هر هزار ارسال فایل است و ضریب ندارد.</small></label>
-          <div class="form-grid"><label class="form-field"><span>شروع</span><input class="form-input" name="startsAt" type="datetime-local" required></label><label class="form-field"><span>پایان</span><input class="form-input" name="endsAt" type="datetime-local" required></label></div>
+          <div class="campaign-dates">${window.CampaignDate.field('startsAt', 'شروع', true, 'form-input')}${window.CampaignDate.field('endsAt', 'پایان', true, 'form-input')}</div><small class="campaign-timezone">تاریخ شمسی و ساعت براساس منطقهٔ زمانی دستگاه شماست؛ می‌توانید اعداد را بدون جداکننده وارد کنید.</small>
           <div data-landing-fields hidden><label class="form-field"><span>متن صفحهٔ واسط (اختیاری)</span><textarea class="form-textarea" name="telegramPostText" maxlength="5000"></textarea></label>
-          <div class="form-grid"><label class="form-field"><span>عنوان دکمهٔ اضافی (اختیاری)</span><input class="form-input" name="buttonText" maxlength="60" placeholder="مشاهده پیشنهاد"></label><label class="form-field"><span>نشانی دکمه</span><input class="form-input" name="buttonUrl" type="url" inputmode="url" placeholder="https://…"></label></div></div>
-          <button class="primary-button" type="submit" style="width:100%">رزرو بودجه و ارسال برای بررسی</button>
+          <div data-extra-buttons></div><button type="button" class="campaign-toggle" data-add-extra-button>+ دکمهٔ اضافی</button></div>
+          <button class="primary-button" type="submit" style="width:100%">رزرو بودجه و ارسال برای بررسی</button><button type="button" class="campaign-toggle" data-edit-form-cancel hidden>انصراف از ویرایش</button>
         </form></section>
       </div>
     </div>`;
     setCampaignDateDefaults();
     setCampaignCreativeType();
+    addCampaignButton($('#campaign-form'));
   }
 
   function setCampaignCreativeType() {
@@ -1384,7 +1404,9 @@
     });
     $('[data-slot-prompt]', form).hidden = Boolean(type);
     const creativeField = $('[data-creative-field]', form), creative = $('[name="creativeUrl"]', form);
-    creativeField.hidden = !['image','video'].includes(type); creative.required = !creativeField.hidden;
+    creativeField.hidden = !['image','video'].includes(type); creative.required = !creativeField.hidden && !$('[name=creative]', form).files.length;
+    $('[data-upload-field]', form).hidden = !form.dataset.editId || creativeField.hidden;
+    $('[data-skip-field]', form).hidden = type !== 'video';
     const bidField = $('[data-bid-field]', form); bidField.hidden = !type || type === 'link';
     if (type === 'link') { $('[name="bidMultiplier"]', form).value = '1'; $('[data-bid-value]', form).textContent = '۱×'; }
     $('[data-telegram-mode]', form).hidden = type !== 'link';
@@ -1392,18 +1414,48 @@
     const intermediate = type && type !== 'link' && $('[name="landingMode"]', form).value === 'intermediate';
     $('[data-landing-fields]', form).hidden = !intermediate;
     $('[name="targetUrl"]', form).required = type === 'link' || (Boolean(type) && !intermediate);
-    $('[name="headline"]', form).maxLength = type === 'link' ? 64 : 180;
+    const headline = $('[name="headline"]', form);
+    headline.maxLength = type === 'link' ? 64 : 180; headline.required = type === 'text';
+    $('[data-headline-note]', form).textContent = type === 'text' ? '(الزامی)' : '(اختیاری)';
+  }
+
+  function addCampaignButton(form, button = {}) {
+    const host = $('[data-extra-buttons]', form);
+    if (host.children.length >= 12) { toast('حداکثر ۱۲ دکمه مجاز است.', 'error'); return; }
+    const row = document.createElement('div'); row.className = 'form-grid'; row.dataset.extraButton = '';
+    row.innerHTML = `<label class="form-field"><span>عنوان دکمه</span><input class="form-input" name="buttonText" maxlength="60" value="${escapeHtml(button.text || '')}"></label><label class="form-field"><span>نشانی دکمه</span><input class="form-input" name="buttonUrl" type="url" value="${escapeHtml(button.url || '')}"></label><button type="button" class="campaign-toggle" data-remove-extra-button>حذف دکمه</button>`;
+    host.appendChild(row);
+  }
+
+  function editCampaign(id) {
+    const campaign=(state.advertiserCampaigns || []).find(item => item.id===id);
+    const form=$('#campaign-form'); if (!campaign || !form || campaign.edit) return;
+    form.reset(); form.dataset.editId=id; form.elements.creativeUrl.type='text';
+    $('[data-campaign-form-title]').textContent='ویرایش کمپین'; $('[data-edit-help]').hidden=false; $('[data-edit-form-cancel]',form).hidden=false;
+    $('button[type=submit]',form).textContent='ارسال ویرایش برای تأیید';
+    const values={campaignName:campaign.name,headline:campaign.headline,body:campaign.body,budget:campaign.budgetExact ? campaign.budgetExact.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1') : campaign.budget,
+      creativeUrl:campaign.creativeUrl,targetUrl:campaign.targetUrl,landingMode:campaign.landingMode,telegramClickMode:campaign.telegramClickMode,
+      telegramPostText:campaign.telegramPostText,bidMultiplier:campaign.bidMultiplier || 1,skipAfterSeconds:campaign.skipAfterSeconds ?? 5};
+    for (const [name,value] of Object.entries(values)) if (form.elements[name]) form.elements[name].value=value ?? '';
+    const slot=(state.config.placementPrices || []).find(p=>p.placement===campaign.placement);
+    if (!slot) { toast('جایگاه فعلی غیرفعال است؛ یک نوع و جایگاه فعال انتخاب کنید.', 'error'); }
+    form.elements.creativeType.value=slot?.asset || '';
+    setCampaignCreativeType();
+    for(const box of $$('[name=placements]',form)) box.checked=(campaign.placements || []).includes(box.value) && !box.disabled;
+    $('[data-bid-value]',form).textContent=`${formatNumber(Number(form.elements.bidMultiplier.value))}×`;
+    if(campaign.startsAt) window.CampaignDate.set(form,'startsAt',new Date(campaign.startsAt));
+    if(campaign.endsAt) window.CampaignDate.set(form,'endsAt',new Date(campaign.endsAt));
+    $('[data-extra-buttons]',form).replaceChildren();
+    (campaign.telegramButtons || []).forEach(button=>addCampaignButton(form,button));
+    $('#new-campaign').scrollIntoView?.({behavior:'smooth',block:'start'});
   }
 
   function setCampaignDateDefaults() {
-    const start = $('#campaign-form [name="startsAt"]');
-    const end = $('#campaign-form [name="endsAt"]');
-    if (!start || !end) return;
-    const toLocal = (date) => new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    const form = $('#campaign-form');
+    if (!form) return;
     const now = new Date(Date.now() + 15 * 60000);
-    const week = new Date(now.getTime() + 7 * 86400_000);
-    start.value = toLocal(now);
-    end.value = toLocal(week);
+    window.CampaignDate.set(form, 'startsAt', now);
+    window.CampaignDate.set(form, 'endsAt', new Date(now.getTime() + 7 * 86400_000));
   }
 
   async function route() {
@@ -1520,7 +1572,7 @@
         if (!resolutions.has(item.resolution)) resolutions.set(item.resolution, []);
         resolutions.get(item.resolution).push(item);
       }
-      const renderVersions = (resolutions) => [...resolutions.entries()].map(([resolution, items]) => `<div class="resolution-label">${escapeHtml(resolution)}</div>${items.map((item) => `<button class="download-option" type="button" data-download-media="${escapeHtml(item.id)}"><span><strong>${item.episode ? `قسمت ${formatNumber(item.episode)} · ` : ''}${escapeHtml(item.version)}${item.encoder ? ` · ${escapeHtml(item.encoder)}` : ''}</strong><span>${escapeHtml(item.quality || item.subtitleType)}${item.episodeTitle ? ` · ${escapeHtml(item.episodeTitle)}` : ''}</span></span><b>${formatBytes(item.fileSizeBytes)}</b></button>`).join('')}`).join('');
+      const renderVersions = (resolutions) => [...resolutions.entries()].map(([resolution, items]) => `<div class="resolution-label">${escapeHtml(resolution)}</div>${items.map((item) => `<button class="download-option" type="button" data-download-media="${escapeHtml(item.id)}"><span><strong>${item.episode ? `قسمت ${formatNumber(item.episode)} · ` : ''}${escapeHtml(item.version)}${item.encoder ? ` · ${escapeHtml(item.encoder)}` : ''}</strong><span>${escapeHtml(item.quality || item.subtitleType)}${item.episodeTitle ? ` · ${escapeHtml(item.episodeTitle)}` : ''}</span></span><b>${item.sizeText ? escapeHtml(item.sizeText) : formatBytes(item.fileSizeBytes)}</b></button>`).join('')}`).join('');
       const renderAudioGroups = (audioGroups, openFirst = true) => [...audioGroups.entries()].map(([audioLabel, resolutions], index) => `<details class="tree-group ${seasons.size > 1 || !seasons.has('فیلم') ? 'nested' : ''}" ${openFirst && index === 0 ? 'open' : ''}><summary><span>${escapeHtml(audioLabel)}</span><small>${formatNumber([...resolutions.values()].flat().length)} نسخه</small></summary><div class="tree-children">${renderVersions(resolutions)}</div></details>`).join('');
       const isSeriesTree = seasons.size > 1 || !seasons.has('فیلم');
       const tree = isSeriesTree
@@ -1586,7 +1638,7 @@
       ? `<video id="preroll-video" src="${safeUrl(ad.creativeUrl)}" autoplay playsinline muted></video>`
       : `<img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline)}">`;
     let seconds = Math.max(0, Number(ad.skipAfterSeconds || 0));
-    openModal(`${modalHeader('پیام حامی Vizosten')}<div class="ad-stage"><span class="ad-label">تبلیغ</span>${media}<button class="ad-skip" id="skip-ad" type="button" ${seconds ? 'disabled' : ''}>${seconds ? `رد کردن · ${formatNumber(seconds)}` : 'رد کردن تبلیغ'}</button></div><div class="ad-copy"><h3>${escapeHtml(ad.headline)}</h3><p>${escapeHtml(ad.body || '')}</p><a class="text-button" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">مشاهده آگهی</a></div>`, { locked: true });
+    openModal(`${modalHeader('پیام حامی Vizosten')}<div class="ad-stage"><span class="ad-label">تبلیغ</span>${media}<button class="ad-skip" id="skip-ad" type="button" ${seconds ? 'disabled' : ''}>${seconds ? `رد کردن · ${formatNumber(seconds)}` : 'رد کردن تبلیغ'}</button></div><div class="ad-copy">${ad.headline ? `<h3>${escapeHtml(ad.headline)}</h3>` : ''}<p>${escapeHtml(ad.body || '')}</p><a class="text-button" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">مشاهده آگهی</a></div>`, { locked: true });
     const stopObserving = observeAdImpression(ad, $('.ad-stage video, .ad-stage img', modalRoot));
     state.modalAdCleanup = stopObserving;
     const skip = $('#skip-ad');
@@ -1617,7 +1669,7 @@
     try {
       const { ad } = await api('/ads/serve?placement=banner_download');
       if (!ad || !host.isConnected || !safeUrl(ad.creativeUrl)) return;
-      host.innerHTML = `<a class="timed-banner" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline)}"><div><small>تبلیغ</small><strong>${escapeHtml(ad.headline)}</strong><p>${escapeHtml(ad.body || '')}</p></div><b>مشاهده</b></a>`;
+      host.innerHTML = `<a class="full-ad-banner download-ad-banner" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" aria-label="${escapeHtml(ad.headline || 'مشاهده تبلیغ')}" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span>تبلیغ</span><img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline || 'بنر تبلیغاتی')}"></a>`;
       const cleanup = observeAdImpression(ad, $('img', host));
       const timer = setTimeout(() => { cleanup(); if (host.isConnected) host.replaceChildren(); }, Math.max(1, Number(ad.durationSeconds) || 8) * 1000);
       state.modalAdCleanup = () => { clearTimeout(timer); cleanup(); };
@@ -1631,11 +1683,11 @@
 
   async function invokeDelivery(mediaId) {
     const button = $('#confirm-delivery');
-    if (button) { button.disabled = true; button.innerHTML = '<span class="spinner"></span> در حال بررسی سه نسخه'; }
+    if (button) { button.disabled = true; button.innerHTML = '<span class="spinner"></span> در حال بررسی نسخه‌های ذخیره‌شده'; }
     try {
       const result = await api('/download', { method: 'POST', body: JSON.stringify({ mediaId }) });
-      const link = safeUrl(result.telegramLink);
-      openModal(`${modalHeader('فایل ارسال شد')}<div class="empty-state"><div class="empty-icon" style="color:#86efac">✓</div><h2>تلگرام خود را بررسی کنید</h2><p>${escapeHtml(result.message)}${result.subtitleDelivered ? ' زیرنویس مجزا نیز پس از ویدیو ارسال شد.' : ''}</p>${link ? `<a class="primary-button" style="margin-top:18px" href="${link}" target="_blank" rel="noopener">باز کردن در تلگرام</a>` : ''}</div>`);
+      const link = safeTelegramBotUrl(result.downloadBotUrl) || safeTelegramBotUrl(state.config.downloadBotUrl);
+      openModal(`${modalHeader(result.deliveryMethod === 'telegram_link' ? 'لینک ارسال شد' : 'فایل ارسال شد')}<div class="empty-state"><div class="empty-icon" style="color:#86efac">✓</div><h2>تلگرام خود را بررسی کنید</h2><p>${escapeHtml(result.message)}${result.subtitleDelivered ? ' زیرنویس مجزا نیز پس از ویدیو ارسال شد.' : ''}${result.audioDelivered ? ' صوت مجزا نیز ارسال شد.' : ''}</p>${link ? `<a class="primary-button" style="margin-top:18px" href="${link}" target="_blank" rel="noopener">باز کردن ربات دریافت</a>` : '<p>برای مشاهده پیام، ربات دریافت را در تلگرام باز کنید.</p>'}</div>`);
     } catch (error) {
       toast(apiErrorMessage(error), 'error');
       if (button) { button.disabled = false; button.textContent = 'تلاش دوباره'; }
@@ -1711,36 +1763,51 @@
     const values = Object.fromEntries(new FormData(form));
     const placements = new FormData(form).getAll('placements');
     if (!placements.length) { toast('حداقل یک جایگاه انتخاب کنید.', 'error'); return; }
-    if (values.landingMode === 'intermediate' && Boolean(values.buttonText) !== Boolean(values.buttonUrl)) {
-      toast('برای دکمه تعاملی، عنوان و نشانی را با هم وارد کنید.', 'error');
-      return;
+    const interactiveButtons=[];
+    if (values.landingMode === 'intermediate') {
+      for (const row of $$('[data-extra-button]',form)) {
+        const text=$('[name=buttonText]',row).value.trim(), url=$('[name=buttonUrl]',row).value.trim();
+        if (Boolean(text)!==Boolean(url)) { toast('برای هر دکمه، عنوان و نشانی را با هم وارد کنید.', 'error'); return; }
+        if (text) interactiveButtons.push({text,url});
+      }
     }
-    const interactiveButtons = values.buttonText && values.buttonUrl
-      ? [{ text: values.buttonText, url: values.buttonUrl }]
-      : [];
-    delete values.buttonText;
-    delete values.buttonUrl;
+    delete values.buttonText; delete values.buttonUrl; delete values.creative;
+    let startsAt, endsAt;
+    try {
+      startsAt = window.CampaignDate.read(form, 'startsAt', false);
+      endsAt = window.CampaignDate.read(form, 'endsAt', false);
+      if (new Date(endsAt) <= new Date(startsAt)) throw new Error('زمان پایان باید بعد از شروع باشد.');
+    } catch (error) { toast(error.message, 'error'); return; }
+    delete values.startsAtDate; delete values.startsAtTime; delete values.endsAtDate; delete values.endsAtTime;
     const payload = {
       ...values,
       placements,
-      startsAt: new Date(values.startsAt).toISOString(),
-      endsAt: new Date(values.endsAt).toISOString(),
+      startsAt,
+      endsAt,
       telegramButtons: interactiveButtons,
-      skipAfterSeconds: placements.includes('pre_roll') ? 5 : 0,
+      skipAfterSeconds: values.creativeType === 'video' ? Number(values.skipAfterSeconds || 0) : 0,
     };
     payload.assetType = values.creativeType === 'video' ? 'video' : 'image';
     delete payload.creativeType;
     if (values.landingMode !== 'intermediate') { payload.telegramPostText = ''; payload.telegramButtons = []; }
     button.disabled = true;
-    button.innerHTML = '<span class="spinner"></span> در حال رزرو بودجه';
+    const editId=form.dataset.editId;
+    button.innerHTML = '<span class="spinner"></span> در حال ارسال';
     try {
-      await api('/advertiser/campaigns', { method: 'POST', body: JSON.stringify(payload) });
-      toast('کمپین برای بررسی مالک ارسال شد.', 'success');
+      let body=JSON.stringify(payload), url='/advertiser/campaigns';
+      if (editId) {
+        url=`/advertiser/campaigns/${encodeURIComponent(editId)}/edit`;
+        body=new FormData();
+        for (const [key,value] of Object.entries(payload)) body.set(key,Array.isArray(value) ? JSON.stringify(value) : String(value ?? ''));
+        const file=form.elements.creative.files[0]; if(file) body.set('creative',file);
+      }
+      await api(url, { method: 'POST', body });
+      toast(editId ? 'ویرایش ارسال و کمپین تا بررسی متوقف شد.' : 'کمپین برای بررسی مالک ارسال شد.', 'success');
       route();
     } catch (error) {
       toast(apiErrorMessage(error), 'error');
       button.disabled = false;
-      button.textContent = 'رزرو بودجه و ارسال برای بررسی';
+      button.textContent = form.dataset.editId ? 'ارسال ویرایش برای تأیید' : 'رزرو بودجه و ارسال برای بررسی';
     }
   }
 
@@ -1777,6 +1844,21 @@
     if (delivery) { invokeDelivery(delivery.dataset.mediaId); return; }
     const campaignScroll = event.target.closest('[data-scroll-campaign]');
     if (campaignScroll) { $('#new-campaign')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
+    if (event.target.closest('[data-edit-form-cancel]')) { route(); return; }
+    const addButton=event.target.closest('[data-add-extra-button]');
+    if (addButton) { addCampaignButton(addButton.form); return; }
+    const removeButton=event.target.closest('[data-remove-extra-button]');
+    if (removeButton) { removeButton.closest('[data-extra-button]').remove(); return; }
+    const campaignEdit=event.target.closest('[data-campaign-edit]');
+    if (campaignEdit) { editCampaign(campaignEdit.dataset.campaignEdit); return; }
+    const cancelEdit=event.target.closest('[data-edit-cancel]');
+    if (cancelEdit) {
+      if (!window.confirm('درخواست ویرایش لغو شود؟ کمپین متوقف می‌ماند.')) return;
+      cancelEdit.disabled=true;
+      try { await api(`/advertiser/campaigns/${encodeURIComponent(cancelEdit.dataset.editCancel)}/edit/${encodeURIComponent(cancelEdit.dataset.revision)}`,{method:'DELETE'}); toast('درخواست ویرایش لغو شد.', 'success'); route(); }
+      catch (error) { toast(apiErrorMessage(error),'error'); cancelEdit.disabled=false; }
+      return;
+    }
     const campaignDelete = event.target.closest('[data-campaign-delete]');
     if (campaignDelete) {
       if (!window.confirm('کمپین و آمار آن برای همیشه حذف شود؟ بودجهٔ مصرف‌نشده به کیف پول برمی‌گردد و سوابق مالی حفظ می‌شود.')) return;
@@ -1860,7 +1942,7 @@
   });
 
   document.addEventListener('change', (event) => {
-    if (event.target.closest('#campaign-form') && event.target.matches('[name=creativeType], [name=landingMode]')) { setCampaignCreativeType(); return; }
+    if (event.target.closest('#campaign-form') && event.target.matches('[name=creativeType], [name=landingMode], [name=creative]')) { setCampaignCreativeType(); return; }
     if (!event.target.matches('[data-catalog-filter]')) return;
     const type = $('[data-search-type].active')?.dataset.searchType || '';
     runSearch(type, $('#search-input')?.value || '');

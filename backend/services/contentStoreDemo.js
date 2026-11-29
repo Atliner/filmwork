@@ -1,4 +1,5 @@
 'use strict';
+const { countInventory } = require('../lib/mediaCounts');
 
 /**
  * In-memory content store used **only** when `DEMO_DATA=1`.
@@ -268,7 +269,7 @@ function summary(item) {
     genres: item.genres, countries: item.countries, network: item.network, ageRating: item.ageRating,
     hasDub: item.hasDub,
     hasSub: item.hasSub,
-    mediaCount: item.mediaCount,
+    mediaCount: countInventory([], item.versions).links,
   };
 }
 
@@ -418,7 +419,7 @@ const store = {
   async getContent(assetId) {
     const item = findContent(assetId);
     return { counts: { seasons: item.seasonCount, episodes: item.episodeCount,
-      mediaLinks: item.versions.reduce((sum, version) => sum + version.links.length, 0) },
+      mediaLinks: countInventory([], item.versions).versions, ...countInventory([], item.versions) },
       content: { ...summary(item), description: item.description, genres: item.genres,
       directors: item.directors, cast: item.cast, countries: item.countries, network: item.network,
       ageRating: item.ageRating, runtimeMinutes: item.runtimeMinutes, broadcastNote: item.broadcastNote,
@@ -526,7 +527,7 @@ const store = {
     } else {
       item.featuredHero = payload.featuredHero;
     }
-    if (payload.versions.length) {
+    if (Array.isArray(payload.versions)) {
       item.versions = payload.versions.map((version, index) => ({
         id: `v-${index}`,
         kind: version.kind,
@@ -651,6 +652,7 @@ const demoAdState = () => {
     for (const slot of require('./adSettings').PLACEMENTS.filter((item) => /^(?:banner|text)_(?:home|detail|search)$/.test(item.placement))) {
       data.adPlacements.push({ ...slot, enabled:false, active:false, cpm:50000, minBudget:50000, durationSeconds:0, currency:'IRR' });
     }
+    data.adPlacements = data.adPlacements.map(slot => ({ ...slot, label:require('./adSettings').placementMeta(slot.placement)?.label || slot.label, dimensions:require('./adSettings').placementMeta(slot.placement)?.dimensions || null }));
     data.ownerCampaigns = [
       {
         id: 'owner-ad-1', campaignName: 'معرفی فیلم‌ورک پلاس', headline: 'فیلم‌ورک پلاس را امتحان کنید',
@@ -728,11 +730,14 @@ store.reviewAdCampaign = async (id, { status, note }) => {
 store.createOwnerAdCampaign = async (payload) => {
   const data = demoAdState();
   const placements = require('./adPlacements').parsePlacements(payload);
+  const { asString } = require('../lib/validation');
+  const name = asString(payload.campaignName, 'نام کمپین', {min:3,max:180});
+  const headline = require('../lib/adHeadline').normalizeAdHeadline(payload.headline, require('./adSettings').placementMeta(placements[0]).asset, name);
   const id = `owner-ad-${data.ownerCampaigns.length + 1}`;
   data.ownerCampaigns.unshift({
     id,
-    campaignName: payload.campaignName,
-    headline: payload.headline,
+    campaignName: name,
+    headline,
     placement: placements[0],
     placements,
     landingMode: payload.landingMode || 'intermediate',
