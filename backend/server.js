@@ -86,6 +86,10 @@ const { buildParseDraft, normalizeContentPayload, updateContentPayload } = requi
 const { contentStore } = require('./services/contentStoreIndex');
 const siteSettings = require('./services/siteSettings');
 const couponService = require('./services/coupons');
+const sessionService = require('./services/sessions');
+const referralService = require('./services/referrals');
+const appReleases = require('./services/appReleases');
+const telegramProfile = require('./services/telegramProfile');
 const { authBotService } = require('./bots/authBot');
 const { adminBotService } = require('./bots/adminBot');
 const { downloadBotService } = require('./bots/downloadBot');
@@ -445,7 +449,7 @@ app.post('/api/auth/verify', asyncRoute(async (req, res) => {
   const user = await withTransaction(async (connection) => {
     const [codes] = await connection.execute(
       `SELECT lc.id AS code_id, lc.user_id, lc.failed_attempts,
-              u.id, u.tg_user_id, u.tg_chat_id, u.account_name, u.tg_username, u.role, u.status, u.created_at
+              u.id, u.tg_user_id, u.tg_chat_id, u.account_name, u.tg_username, u.tg_photo_url, u.role, u.status, u.created_at
        FROM login_codes lc
        JOIN users u ON u.id = lc.user_id
        WHERE lc.code_hash = :codeHash
@@ -472,19 +476,66 @@ app.post('/api/auth/verify', asyncRoute(async (req, res) => {
     return row;
   }, { isolationLevel: 'READ COMMITTED' });
 
-  const token = signUserToken(user);
+  const sessionId = await sessionService.createSession(user.id, req);
+
+  // Referral attribution happens only for the account's first login, and only
+  // when the login bot passed the invite code along.
+  let referral = null;
+  if (req.body?.inviteCode) {
+    try {
+      const bound = await referralService.bindInviter(user.id, req.body.inviteCode);
+      if (bound) referral = { claimed: true };
+    } catch (error) {
+      console.warn('Referral could not be recorded:', error.code || error.message);
+    }
+  }
+  // A friend counts as "joined" only once they actually sign in, so the inviter's
+  // reward waits for a real second person rather than a bare click on the link.
+  // settleReward is idempotent; the ledger's unique key is the final guard.
+  try {
+    const settings = await siteSettings.read();
+    if (settings['referral.enabled'] !== '0') {
+      const reward = await referralService.settleReward(user.id, Number(settings['referral.reward_amount'] || 0));
+      if (reward) referral = { ...(referral || {}), rewarded: true, amount: reward.reward };
+    }
+  } catch (error) {
+    console.warn('Referral reward could not be settled:', error.code || error.message);
+  }
+
+  // The avatar is a nice-to-have; never delay login for it.
+  if (!user.tg_photo_url) {
+    telegramProfile.syncProfilePhoto({ tgUserId: user.tg_user_id, userId: user.id })
+      .catch((error) => console.warn('Telegram profile photo skipped:', error.message));
+  }
+
+  const token = signUserToken(user, { sessionId });
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     token,
+    sessionId: sessionId || null,
+    referral,
     user: {
       id: String(user.id),
       accountName: user.account_name,
       role: 'user',
       isAdvertiser: true,
       createdAt: user.created_at,
+      profilePhotoUrl: user.tg_photo_url || null,
     },
   });
 }));
+
+// The account page needs the Telegram avatar here too, and the column is only
+// guaranteed after the 2026-12 migration; a missing column just means no avatar.
+async function profilePhotoFor(user) {
+  try {
+    const rows = await query('SELECT tg_photo_url FROM users WHERE id = :id LIMIT 1', { id: user.id });
+    return rows[0]?.tg_photo_url || null;
+  } catch (error) {
+    if (['ER_BAD_FIELD_ERROR', 'ER_NO_SUCH_TABLE'].includes(error.code)) return null;
+    throw error;
+  }
+}
 
 app.get('/api/me', requireUser, asyncRoute(async (req, res) => {
   const rows = await query(
@@ -492,16 +543,96 @@ app.get('/api/me', requireUser, asyncRoute(async (req, res) => {
     { id: req.user.id },
   );
   const wallet = rows[0] ? { balance: Number(rows[0].balance), currency: rows[0].currency } : { balance: 0, currency: 'IRR' };
+  const profilePhotoUrl = await profilePhotoFor(req.user);
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     user: {
       id: String(req.user.id),
       accountName: req.user.account_name,
+      telegramUsername: req.user.tg_username || null,
+      profilePhotoUrl,
       role: 'user',
       isAdvertiser: true,
       createdAt: req.user.created_at,
+      sessionId: req.user.sessionId || null,
       wallet,
     },
+  });
+}));
+
+// ---------------------------------------------------------------------------
+// Account: referral program, active sessions, app updates
+// ---------------------------------------------------------------------------
+
+app.get('/api/me/referral', requireUser, asyncRoute(async (req, res) => {
+  const settings = await siteSettings.read();
+  const enabled = settings['referral.enabled'] !== '0';
+  const rewardAmount = Number(settings['referral.reward_amount'] || 0);
+  let payload = { enabled, title: settings['referral.title'], rewardAmount, code: null, inviteUrl: null, invited: 0, rewarded: 0 };
+  if (enabled) {
+    const summary = await referralService.summary(req.user.id);
+    const origin = String(process.env.PUBLIC_APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    payload = {
+      ...payload,
+      code: summary.code,
+      inviteUrl: `${origin}/?invite=${encodeURIComponent(summary.code)}`,
+      invited: summary.invited,
+      rewarded: summary.rewarded,
+    };
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(payload);
+}));
+
+app.get('/api/me/sessions', requireUser, asyncRoute(async (req, res) => {
+  const items = await sessionService.listSessions(req.user.id);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    currentSessionId: req.user.sessionId || null,
+    items: items.map((row) => ({
+      id: row.id,
+      platform: row.platform,
+      deviceName: row.deviceName,
+      createdAt: row.createdAt,
+      lastSeenAt: row.lastSeenAt,
+      current: row.id === req.user.sessionId,
+    })),
+  });
+}));
+
+app.delete('/api/me/sessions/:sessionId', requireUser, asyncRoute(async (req, res) => {
+  const sessionId = asString(req.params.sessionId, 'شناسه نشست', { min: 8, max: 64 });
+  const ended = await sessionService.revokeSession(req.user.id, sessionId);
+  assert(ended, 404, 'SESSION_NOT_FOUND', 'این نشست پیدا نشد یا پیش‌تر بسته شده است.');
+  res.json({ ok: true, endedCurrent: sessionId === req.user.sessionId });
+}));
+
+app.post('/api/me/sessions/revoke-others', requireUser, asyncRoute(async (req, res) => {
+  const ended = await sessionService.revokeOtherSessions(req.user.id, req.user.sessionId || null);
+  res.json({ ok: true, ended });
+}));
+
+// The public update feed. Apps call it on launch with their installed version.
+app.get('/api/app/release', asyncRoute(async (req, res) => {
+  const settings = await siteSettings.read();
+  const manifest = appReleases.readManifest(settings);
+  const release = appReleases.resolveRelease(manifest, {
+    platform: req.query.platform,
+    versionCode: req.query.versionCode,
+    versionName: req.query.versionName,
+    abi: req.query.abi,
+  });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(release);
+}));
+
+app.get('/api/app/releases', asyncRoute(async (req, res) => {
+  const manifest = appReleases.readManifest(await siteSettings.read());
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    android: appReleases.latestFor(manifest, 'android'),
+    windows: appReleases.latestFor(manifest, 'windows'),
+    built: appReleases.packageVersion(),
   });
 }));
 
@@ -2209,6 +2340,92 @@ app.get('/api/admin/site-settings', requireAdmin, asyncRoute(async (_req, res) =
 }));
 app.patch('/api/admin/site-settings', requireAdmin, requireAdminCsrf, asyncRoute(async (req, res) => {
   res.json({ settings: await siteSettings.write(req.body?.settings || {}) });
+}));
+
+/* ------------------------------------------------- published app builds (owner) */
+// Owner-managed manifest behind /api/app/release. The form either attaches an
+// uploaded file (multipart, field `build`) or supplies an HTTPS URL.
+const appBuildDirectory = path.join(uploadDirectory, 'apps');
+const appBuildTypes = new Map([
+  ['application/vnd.android.package-archive', '.apk'],
+  ['application/octet-stream', '.apk'],
+  ['application/x-msdownload', '.exe'],
+  ['application/x-msi', '.msi'],
+  ['application/zip', '.zip'],
+  ['application/x-msdownload; charset=binary', '.exe'],
+]);
+const appBuildUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => {
+      fs.mkdirSync(appBuildDirectory, { recursive: true, mode: 0o750 });
+      callback(null, appBuildDirectory);
+    },
+    filename: (_req, file, callback) => {
+      const original = appReleases.safeUploadName(file.originalname);
+      callback(null, `${Date.now()}-${original}`);
+    },
+  }),
+  limits: { fileSize: Math.max(1, Math.min(600, Number(process.env.MAX_APP_UPLOAD_MB || 220))) * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => {
+    const name = String(file.originalname || '').toLowerCase();
+    if (!/\.(apk|aab|exe|msi|zip)$/.test(name)) {
+      return callback(new AppError(422, 'INVALID_BUILD_TYPE', 'فقط فایل APK، AAB، EXE، MSI یا ZIP پذیرفته می‌شود.'));
+    }
+    callback(null, true);
+  },
+});
+
+app.get('/api/admin/app-releases', requireAdmin, asyncRoute(async (_req, res) => {
+  const settings = await siteSettings.read();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ...appReleases.readManifest(settings),
+    built: appReleases.packageVersion(),
+    abiLabels: appReleases.ABI_LABELS,
+  });
+}));
+
+app.post('/api/admin/app-releases/:platform', requireAdmin, requireAdminCsrf, appBuildUpload.single('build'), asyncRoute(async (req, res) => {
+  const platform = req.params.platform === 'windows' ? 'windows' : req.params.platform === 'android' ? 'android' : null;
+  assert(platform, 422, 'INVALID_PLATFORM', 'سکو باید android یا windows باشد.');
+  const body = req.body || {};
+  let url = String(body.url || '').trim();
+  let sizeBytes = Number(body.sizeBytes) || null;
+  let sha256 = null;
+  if (req.file) {
+    const name = path.basename(req.file.filename);
+    url = `/uploads/apps/${name}`;
+    sizeBytes = req.file.size;
+    sha256 = crypto.createHash('sha256').update(await fsp.readFile(req.file.path)).digest('hex');
+  }
+  assert(/^https?:\/\//i.test(url) || /^\/uploads\/apps\/[A-Za-z0-9._-]+$/.test(url), 422, 'INVALID_BUILD_URL', 'فایل یا نشانی معتبر لازم است.');
+  const build = appReleases.normalizeBuild({
+    versionCode: body.versionCode,
+    versionName: body.versionName,
+    notes: body.notes,
+    url,
+    sizeBytes,
+    sha256,
+    splitAbi: platform === 'android' ? (body.splitAbi || 'arm64-v8a') : null,
+    mandatory: String(body.mandatory || '') === '1' || body.mandatory === true,
+    publishedAt: new Date().toISOString(),
+  }, { platform });
+  assert(build, 422, 'INVALID_BUILD', 'شماره نسخه، نام نسخه و فایل/نشانی لازم است.');
+  const settings = await siteSettings.read();
+  const manifest = appReleases.readManifest(settings);
+  manifest[platform] = build;
+  await siteSettings.writeInternal({ [platform === 'android' ? appReleases.SETTING : appReleases.SETTING_WINDOWS]: JSON.stringify(manifest[platform]) });
+  await query(
+    "INSERT INTO admin_events (kind, title, detail) VALUES ('system', 'نسخهٔ اپلیکیشن منتشر شد', :detail)",
+    { detail: `${platform} ${build.versionName} (${build.versionCode})` },
+  ).catch(() => {});
+  res.status(201).json({ build, ...appReleases.readManifest(await siteSettings.read()), built: appReleases.packageVersion() });
+}));
+
+app.delete('/api/admin/app-releases/:platform', requireAdmin, requireAdminCsrf, asyncRoute(async (req, res) => {
+  const platform = req.params.platform === 'windows' ? 'windows' : 'android';
+  await siteSettings.writeInternal({ [platform === 'android' ? appReleases.SETTING : appReleases.SETTING_WINDOWS]: '' });
+  res.json({ ok: true, ...appReleases.readManifest(await siteSettings.read()), built: appReleases.packageVersion() });
 }));
 
 app.get('/api/admin/coupons', requireAdmin, asyncRoute(async (_req, res) => {

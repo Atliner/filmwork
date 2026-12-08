@@ -16,6 +16,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.Window;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
@@ -43,6 +44,7 @@ public final class MainActivity extends Activity {
   private boolean splashDismissed;
   private boolean playerOpen;
   private boolean crashReportShown;
+  private AppUpdater updater;
   private final Runnable dismissSplash = () -> {
     if (splashDismissed || splash == null) return;
     splashDismissed = true;
@@ -56,6 +58,7 @@ public final class MainActivity extends Activity {
     getWindow().setStatusBarColor(Color.TRANSPARENT);
     getWindow().setNavigationBarColor(Color.TRANSPARENT);
     if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+    applyGlassBars(getWindow());
     if (Build.VERSION.SDK_INT >= 30) {
       getWindow().setDecorFitsSystemWindows(false);
     } else {
@@ -94,7 +97,7 @@ public final class MainActivity extends Activity {
     appHost = Uri.parse(BuildConfig.APP_URL).getHost();
     webView = new WebView(this);
     webView.setBackgroundColor(Color.rgb(8, 8, 13));
-    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.5");
+    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.12");
     webView.getSettings().setJavaScriptEnabled(true);
     webView.getSettings().setDomStorageEnabled(true);
     webView.getSettings().setAllowFileAccess(false);
@@ -102,6 +105,7 @@ public final class MainActivity extends Activity {
     webView.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
     if (Build.VERSION.SDK_INT >= 26) webView.getSettings().setSafeBrowsingEnabled(true);
     PlayerDiagnostics.mark(this, "WEBVIEW_READY");
+    updater = new AppUpdater(this);
     installPlayerBridge();
     webView.setWebChromeClient(new WebChromeClient());
     webView.setWebViewClient(new WebViewClient() {
@@ -151,9 +155,47 @@ public final class MainActivity extends Activity {
           if (!isMainFrame || sourceOrigin == null || !origin.equalsIgnoreCase(sourceOrigin.toString())
               || raw == null || raw.length() > 262144) { reply.postMessage("invalid-request"); return; }
           try {
-            if (playerOpen) { reply.postMessage("already-open"); return; }
             JSONObject data = new JSONObject(raw);
-            if (!"openPlayer".equals(data.optString("action"))) { reply.postMessage("invalid-request"); return; }
+            String action = data.optString("action");
+            if ("appInfo".equals(action)) {
+              // Lets the web layer decide whether an update is relevant for this
+              // build, without the page guessing the installed version.
+              JSONObject info = new JSONObject();
+              info.put("action", "appInfo");
+              info.put("platform", "android");
+              info.put("versionCode", BuildConfig.VERSION_CODE);
+              info.put("versionName", BuildConfig.VERSION_NAME);
+              info.put("abi", AppUpdater.currentAbi());
+              info.put("canInstall", updater.canInstall());
+              reply.postMessage(info.toString());
+              return;
+            }
+            if ("installUpdate".equals(action)) {
+              String url = data.optString("url", "");
+              String sha256 = data.optString("sha256", "");
+              Uri target = NativePlayerActivity.safeHttps(url);
+              if (target == null || sha256.length() > 64) { reply.postMessage("invalid-url"); return; }
+              updater.install(target, sha256.isEmpty() ? null : sha256, new AppUpdater.Listener() {
+                @Override public void onProgress(String message, int percent) {
+                  JSONObject progress = new JSONObject();
+                  try {
+                    progress.put("action", "updateProgress");
+                    progress.put("message", message);
+                    progress.put("percent", percent);
+                  } catch (Exception ignored) { return; }
+                  webView.post(() -> webView.evaluateJavascript(
+                      "window.dispatchEvent(new CustomEvent('vizosten:update',{detail:" + progress + "}))", null));
+                }
+                @Override public void onFinished(boolean installed) {
+                  webView.post(() -> webView.evaluateJavascript(
+                      "window.dispatchEvent(new CustomEvent('vizosten:update',{detail:{action:'updateFinished',installed:" + installed + "}}))", null));
+                }
+              });
+              reply.postMessage("update-started");
+              return;
+            }
+            if (playerOpen) { reply.postMessage("already-open"); return; }
+            if (!"openPlayer".equals(action)) { reply.postMessage("invalid-request"); return; }
             String contentId = data.optString("contentId", "");
             if (!contentId.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) {
               reply.postMessage("invalid-content"); return;
@@ -223,26 +265,89 @@ public final class MainActivity extends Activity {
     return urls;
   }
 
+  /**
+   * Telegram-style bars: both are fully transparent so the page's own glass
+   * header and dock show through, with light icons so they stay readable over
+   * dark artwork. On Android 11+ the system also stops dimming the bars itself.
+   */
+  private void applyGlassBars(Window window) {
+    if (Build.VERSION.SDK_INT >= 30) {
+      window.setStatusBarColor(Color.TRANSPARENT);
+      window.setNavigationBarColor(Color.TRANSPARENT);
+    }
+    View decor = window.getDecorView();
+    int flags = decor.getSystemUiVisibility();
+    // Keep the layout full-screen behind the bars and use light (white) icons.
+    if (Build.VERSION.SDK_INT >= 23) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+    if (Build.VERSION.SDK_INT >= 26) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+    flags |= View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+    decor.setSystemUiVisibility(flags);
+  }
+
+  /**
+   * Native splash that mirrors the web one: the master logo in a glowing ring,
+   * the Persian name, the Latin name under it, and a five-bar film reel instead
+   * of a generic spinner.
+   */
   private View createSplash() {
-    LinearLayout layout = new LinearLayout(this);
-    layout.setOrientation(LinearLayout.VERTICAL);
-    layout.setGravity(Gravity.CENTER);
+    FrameLayout stage = new FrameLayout(this);
     GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-        new int[]{Color.rgb(21, 12, 6), Color.rgb(0, 0, 0), Color.rgb(15, 5, 27)});
-    layout.setBackground(background);
+        new int[]{Color.rgb(22, 13, 6), Color.rgb(0, 0, 0), Color.rgb(13, 4, 24)});
+    stage.setBackground(background);
+
+    LinearLayout column = new LinearLayout(this);
+    column.setOrientation(LinearLayout.VERTICAL);
+    column.setGravity(Gravity.CENTER_HORIZONTAL);
+    float density = getResources().getDisplayMetrics().density;
+
+    FrameLayout badge = new FrameLayout(this);
+    GradientDrawable ring = new GradientDrawable();
+    ring.setShape(GradientDrawable.OVAL);
+    ring.setColor(Color.rgb(10, 10, 13));
+    ring.setStroke((int) (2 * density), Color.rgb(247, 181, 44));
+    badge.setBackground(ring);
     ImageView logo = new ImageView(this);
-    logo.setImageResource(R.drawable.splash_logo);
-    logo.setAdjustViewBounds(true);
+    // The cut-out wordmark from the master image, centred in the ring.
+    logo.setImageResource(R.drawable.splash_mark);
     logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-    int horizontal = (int) (24 * getResources().getDisplayMetrics().density);
-    logo.setPadding(horizontal, 0, horizontal, 0);
-    layout.addView(logo, new LinearLayout.LayoutParams(-1, -2));
+    int logoPad = (int) (10 * density);
+    logo.setPadding(logoPad, logoPad, logoPad, logoPad);
+    logo.setClipToOutline(true);
+    badge.setClipToOutline(true);
+    badge.addView(logo, new FrameLayout.LayoutParams(-1, -1));
+    int badgeSize = (int) (128 * density);
+    LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(badgeSize, badgeSize);
+    badgeParams.gravity = Gravity.CENTER_HORIZONTAL;
+    column.addView(badge, badgeParams);
+
+    TextView persian = new TextView(this);
+    persian.setText("ویزوستن");
+    persian.setTextColor(Color.WHITE);
+    persian.setTextSize(30);
+    persian.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+    persian.setGravity(Gravity.CENTER);
+    LinearLayout.LayoutParams persianParams = new LinearLayout.LayoutParams(-2, -2);
+    persianParams.topMargin = (int) (20 * density);
+    column.addView(persian, persianParams);
+
+    TextView latin = new TextView(this);
+    latin.setText("V I Z O S T E N");
+    latin.setTextColor(Color.rgb(240, 176, 74));
+    latin.setTextSize(11);
+    latin.setLetterSpacing(0.32f);
+    latin.setGravity(Gravity.CENTER);
+    column.addView(latin, new LinearLayout.LayoutParams(-2, -2));
+
     ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
     progress.setIndeterminateTintList(ColorStateList.valueOf(Color.rgb(247, 181, 44)));
     LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-2, -2);
-    progressParams.topMargin = (int) (20 * getResources().getDisplayMetrics().density);
-    layout.addView(progress, progressParams);
-    return layout;
+    progressParams.topMargin = (int) (26 * density);
+    progressParams.gravity = Gravity.CENTER_HORIZONTAL;
+    column.addView(progress, progressParams);
+
+    stage.addView(column, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+    return stage;
   }
 
   @Override protected void onResume() {

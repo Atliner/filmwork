@@ -90,15 +90,25 @@
       .replace(/'/g, '&#039;');
   }
 
-  function safeUrl(value) {
+  /**
+   * Resolves a URL to an absolute http(s)/blob address, or '' when it is unsafe.
+   * `raw` is what code should use; `safeUrl` additionally escapes it for HTML,
+   * which must never be handed to fetch/native bridges (it would break `&`).
+   */
+  function rawUrl(value) {
     if (!value) return '';
     try {
       const url = new URL(value, window.location.origin);
       if (!['http:', 'https:', 'blob:'].includes(url.protocol)) return '';
-      return escapeHtml(url.toString());
+      return url.toString();
     } catch {
       return '';
     }
+  }
+
+  function safeUrl(value) {
+    const url = rawUrl(value);
+    return url ? escapeHtml(url) : '';
   }
 
   function safeTelegramBotUrl(value) {
@@ -194,7 +204,43 @@
 
   function updateAccountUI() {
     const avatar = document.getElementById('header-avatar');
-    if (avatar) avatar.textContent = firstLetter(state.user?.accountName || 'م');
+    if (!avatar) return;
+    // Telegram photo when we have one, otherwise the familiar initial.
+    const photo = safeUrl(state.user?.profilePhotoUrl);
+    if (photo) {
+      avatar.innerHTML = `<img src="${escapeHtml(photo)}" alt="" loading="lazy" decoding="async">`;
+      avatar.classList.add('has-photo');
+      return;
+    }
+    avatar.classList.remove('has-photo');
+    avatar.textContent = firstLetter(state.user?.accountName || 'م');
+  }
+
+  // An invite link is `/?invite=CODE`; remember it until the visitor signs in so
+  // the login request can carry it along, then drop it from the address bar.
+  function rememberInviteCode() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get('invite');
+      if (code && /^[A-Za-z0-9]{4,16}$/.test(code)) {
+        localStorage.setItem('vizosten-invite', code.toUpperCase());
+      }
+    } catch (_) { /* private mode: invitations simply stay uncredited */ }
+    if (window.location.search) {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('invite')) {
+        url.searchParams.delete('invite');
+        window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+      }
+    }
+  }
+
+  function pendingInviteCode() {
+    try { return localStorage.getItem('vizosten-invite') || ''; } catch (_) { return ''; }
+  }
+
+  function clearInviteCode() {
+    try { localStorage.removeItem('vizosten-invite'); } catch (_) { /* ignore */ }
   }
 
   function navigate(path) {
@@ -373,6 +419,7 @@
       </div>
       ${heroMarkup(hero)}
       <div class="page-shell">
+        <div id="app-update-banner" class="update-banner" role="status" aria-live="polite"></div>
         <div class="page-ad-slots"><div id="ad-banner-home"></div><div id="ad-text-home"></div></div>
         ${continueItems.length && onlinePlaybackVisible() ? `<section class="content-section resume-section"><div class="section-head"><div><h2>ادامه تماشا</h2><p>از همان‌جایی که رها کردید</p></div></div><div class="resume-scroller">${continueItems.map(continueCard).join('')}</div></section>` : ''}
         ${gameCard(items)}
@@ -382,6 +429,7 @@
         </section>
         ${topRated.length ? `<section class="content-section"><div class="section-head"><div><h2>بالاترین امتیاز</h2><p>انتخاب‌ها بر اساس امتیاز IMDb</p></div></div><div class="media-scroller">${topRated.map(mediaCard).join('')}</div></section>` : ''}
       </div>`;
+    checkAppUpdate().then(paintAppUpdate);
     loadPageAd('banner_home', '#ad-banner-home', version);
     loadPageAd('text_home', '#ad-text-home', version);
   }
@@ -1279,6 +1327,110 @@
     </nav>`;
   }
 
+  /* --------------------------------------------------------------- profile */
+
+  function telegramBadge() {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.7 3.4 18.5 20c-.2 1.2-.9 1.5-1.9.9l-4.9-3.6-2.4 2.3c-.3.3-.5.5-1 .5l.4-5 9.1-8.2c.4-.4-.1-.6-.6-.2L6 13.7l-4.8-1.5c-1-.3-1.1-1 .2-1.5L20 3.5c.9-.3 1.7.2 1.7-.1Z"/></svg>`;
+  }
+
+  function accountAvatar(user) {
+    const photo = safeUrl(user?.profilePhotoUrl);
+    if (photo) {
+      return `<div class="large-avatar"><img src="${escapeHtml(photo)}" alt="تصویر پروفایل تلگرام" loading="lazy" decoding="async"><span class="avatar-badge" title="حساب تلگرام متصل است">${telegramBadge()}</span></div>`;
+    }
+    return `<div class="large-avatar">${escapeHtml(firstLetter(user?.accountName || 'م'))}<span class="avatar-badge" title="حساب تلگرام متصل است">${telegramBadge()}</span></div>`;
+  }
+
+  function continueTile(entry) {
+    const content = entry.content || {};
+    const art = safeUrl(content.backdropUrl || content.posterUrl);
+    const duration = Number(entry.durationSeconds || 0);
+    const position = Number(entry.positionSeconds || 0);
+    const percent = duration > 0 ? Math.min(100, Math.max(0, (position / duration) * 100)) : 0;
+    const remaining = duration > position ? Math.max(1, Math.round((duration - position) / 60)) : 0;
+    return `<button class="continue-tile" type="button" data-route="/player/${encodeURIComponent(content.id)}" aria-label="ادامه تماشای ${escapeHtml(content.titleFa || '')}">
+      <div class="continue-tile__art">
+        ${art ? `<img src="${escapeHtml(art)}" alt="" loading="lazy" decoding="async">` : ''}
+        <span class="continue-tile__play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></span>
+        <span class="continue-tile__body">
+          <strong>${escapeHtml(content.titleFa || '')}</strong>
+          <small>${remaining ? `${formatNumber(remaining)} دقیقه باقی مانده` : 'تقریباً تمام شد'}</small>
+          <span class="continue-tile__bar"><i style="width:${percent.toFixed(1)}%"></i></span>
+        </span>
+      </div>
+    </button>`;
+  }
+
+  function inviteCard(referral) {
+    if (!referral?.enabled || !referral.code) return '';
+    const rewarded = Number(referral.rewarded || 0);
+    const invited = Number(referral.invited || 0);
+    const reward = Number(referral.rewardAmount || 0);
+    const share = `با دعوت من در ویزوستن عضو شو و فیلم و سریال ببین:`;
+    const telegramShare = `https://t.me/share/url?url=${encodeURIComponent(referral.inviteUrl || '')}&text=${encodeURIComponent(share)}`;
+    const whatsappShare = `https://wa.me/?text=${encodeURIComponent(`${share} ${referral.inviteUrl || ''}`)}`;
+    // One step from the next reward is the strongest nudge: show the gap, not a void.
+    const nextThreshold = rewarded + 1;
+    const fill = Math.min(100, (rewarded / Math.max(1, nextThreshold)) * 100);
+    return `<section class="invite-card" aria-labelledby="invite-title">
+      <div class="invite-card__head">
+        <span class="invite-card__badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 19.5v-1.4a3.7 3.7 0 0 0-3.7-3.7H6.2a3.7 3.7 0 0 0-3.7 3.7v1.4"/><circle cx="8.7" cy="6.3" r="3.4"/><path d="M21.5 19.5v-1.4a3.7 3.7 0 0 0-2.8-3.6M15.4 3.2a3.7 3.7 0 0 1 0 7.1"/></svg></span>
+        <div><h3 id="invite-title">${escapeHtml(referral.title || 'دوستانت را دعوت کن')}</h3>
+          <p>لینک اختصاصی‌ات را برای دوستانت بفرست. هر کس با آن عضو شود، برای همیشه به تو در «دعوت‌شده‌ها» اضافه می‌ماند${reward > 0 ? ` و ${formatNumber(reward)} تومان اعتبار هدیه می‌گیری.` : '.'}</p></div>
+      </div>
+      <div class="invite-card__meter">
+        <strong>${formatNumber(invited)}</strong><span>دعوت پذیرفته‌شده</span>
+        <i style="--fill:${fill.toFixed(0)}%"></i>
+      </div>
+      <div class="invite-link">
+        <input type="text" readonly value="${escapeHtml(referral.inviteUrl || referral.code)}" aria-label="لینک دعوت" id="invite-url-field">
+        <button type="button" data-copy-invite>کپی لینک</button>
+      </div>
+      <div class="invite-actions">
+        <a href="${escapeHtml(telegramShare)}" target="_blank" rel="noopener noreferrer">تلگرام</a>
+        <a href="${escapeHtml(whatsappShare)}" target="_blank" rel="noopener noreferrer">واتس‌اپ</a>
+        <button type="button" data-share-invite>اشتراک‌گذاری…</button>
+      </div>
+    </section>`;
+  }
+
+  function sessionIcon(platform) {
+    if (platform === 'android' || platform === 'pwa') return '<svg viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>';
+    if (platform === 'windows') return '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.6"/><path d="M8 20h8M12 16v4"/></svg>';
+    return '<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg>';
+  }
+
+  function sessionsPanel(sessions) {
+    if (!sessions?.items?.length) return '';
+    const items = sessions.items.map((row) => {
+      const seen = row.current ? 'همین حالا' : relativeSessionTime(row.lastSeenAt);
+      return `<div class="session-row">
+        <span class="session-row__icon" aria-hidden="true">${sessionIcon(row.platform)}</span>
+        <div class="session-row__body"><strong>${escapeHtml(row.deviceName || 'دستگاه ناشناس')}</strong><small>آخرین فعالیت: ${escapeHtml(seen)}</small></div>
+        ${row.current ? '<span class="session-pill">این دستگاه</span>' : `<button class="session-row__end" type="button" data-end-session="${escapeHtml(row.id)}" aria-label="پایان دادن به این نشست"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`}
+      </div>`;
+    }).join('');
+    const others = sessions.items.filter((row) => !row.current).length;
+    return `<section class="content-section" aria-labelledby="sessions-title">
+      <div class="section-head"><div><h2 id="sessions-title">دستگاه‌های فعال</h2><p>هر جا با حساب خود وارد شده‌اید؛ می‌توانید هر دستگاه را جدا خارج کنید.</p></div></div>
+      <div class="session-list">${items}</div>
+      ${others ? '<div class="session-actions"><button class="text-button" type="button" data-end-other-sessions>پایان دادن به همهٔ دستگاه‌های دیگر</button></div>' : ''}
+    </section>`;
+  }
+
+  function relativeSessionTime(value) {
+    if (!value) return 'نامشخص';
+    const stamp = new Date(value).getTime();
+    if (!Number.isFinite(stamp)) return 'نامشخص';
+    const minutes = Math.max(0, Math.round((Date.now() - stamp) / 60000));
+    if (minutes < 2) return 'همین حالا';
+    if (minutes < 60) return `${formatNumber(minutes)} دقیقه پیش`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${formatNumber(hours)} ساعت پیش`;
+    const days = Math.round(hours / 24);
+    return `${formatNumber(days)} روز پیش`;
+  }
+
   async function renderProfile(version) {
     setActiveNav('');
     setHeaderLabel('پروفایل');
@@ -1286,25 +1438,37 @@
       app.innerHTML = `<div class="page-shell page-top">${emptyState('ورود امن با تلگرام', 'بدون رمز عبور و تنها با یک کد شش‌رقمی وارد شوید. شماره تلفن شما به‌صورت رمزگذاری‌شده نگه‌داری می‌شود.', '<button class="primary-button" style="margin-top:18px" data-login>دریافت کد ورود</button>')}</div>`;
       return;
     }
-    const [stats, progressData] = await Promise.all([
+    const [stats, progressData, referral, sessions] = await Promise.all([
       api('/me/stats'),
       api('/progress').catch(() => ({ items: [] })),
+      api('/me/referral').catch(() => null),
+      api('/me/sessions').catch(() => null),
     ]);
     if (version !== state.routeVersion) return;
-    const progress = (progressData.items || []).slice(0, 8);
+    const progress = (progressData.items || []).slice(0, 12);
     const watchedHours = Math.floor(Number(stats.watchedSeconds || 0) / 3600);
+    const memberSince = formatDate(state.user.createdAt);
     app.innerHTML = `<div class="page-shell page-top account-page">
       ${roleSwitcher('user')}
       <section class="account-hero">
-        <div class="large-avatar">${escapeHtml(firstLetter(state.user.accountName))}</div>
-        <div><h1>${escapeHtml(state.user.accountName)}</h1><p>عضو و تبلیغ‌دهنده ویزوستن · از ${formatDate(state.user.createdAt)}</p></div>
+        ${accountAvatar(state.user)}
+        <div>
+          <h1>${escapeHtml(state.user.accountName)}</h1>
+          <p>عضو ویزوستن از ${memberSince}${state.user.telegramUsername ? ` · <span dir="ltr">@${escapeHtml(state.user.telegramUsername)}</span>` : ''}</p>
+        </div>
       </section>
       <section class="account-stats" aria-label="آمار حساب">
         <div><strong>${formatNumber(watchedHours)}</strong><span>ساعت تماشا</span></div>
         <div><strong>${formatNumber(stats.completed)}</strong><span>اثر کامل‌شده</span></div>
         <div><strong>${formatNumber(stats.favorites)}</strong><span>نشان‌شده</span></div>
       </section>
-      ${progress.length && onlinePlaybackVisible() ? `<section class="content-section account-progress"><div class="section-head"><div><h2>ادامه تماشا</h2><p>آخرین فعالیت پخش شما</p></div><button class="text-button" data-route="/home">مشاهده همه</button></div><div class="resume-scroller">${progress.map(continueCard).join('')}</div></section>` : ''}
+      <div class="update-banner" id="app-update-banner" role="status" aria-live="polite"></div>
+      ${progress.length && onlinePlaybackVisible() ? `<section class="continue-section" aria-labelledby="continue-title">
+        <div class="continue-section__head"><div><h2 id="continue-title">ادامه تماشا</h2><span>${formatNumber(progress.length)} فیلم و سریال در انتظار شماست</span></div><button class="text-button" type="button" data-route="/home">تازه‌ها</button></div>
+        <div class="continue-rail">${progress.map(continueTile).join('')}</div>
+      </section>` : ''}
+      ${inviteCard(referral)}
+      ${sessionsPanel(sessions)}
       <div class="account-groups">
         <section><h2>کتابخانه من</h2><div class="menu-list surface-panel">
           <button class="menu-row" data-route="/favorites"><div><span class="menu-icon">♡</span><span>نشان‌شده‌ها</span></div><small>${formatNumber(stats.favorites)} ←</small></button>
@@ -1318,6 +1482,87 @@
         </div></section>
       </div>
     </div>`;
+    checkAppUpdate().then(paintAppUpdate);
+  }
+
+  /**
+   * Android and Windows report their build through the native bridge. When the
+   * server publishes something newer, the card offers a one-tap download; the
+   * native side runs the installer.
+   */
+  /**
+   * The two shells report their build differently: Android replies over the
+   * origin-scoped WebMessage channel, Tauri exposes a command bridge. Both end in
+   * the same banner; the installer is always run natively.
+   */
+  function nativeBridge() {
+    if (window.__TAURI__?.core?.invoke) {
+      return {
+        kind: 'tauri',
+        info: () => window.__TAURI__.core.invoke('app_build_info').catch(() => null),
+        install: (update) => window.__TAURI__.core.invoke('install_app_update', { url: update.url, sha256: update.sha256 || '' }),
+      };
+    }
+    const bridge = window.VizostenNative;
+    if (!bridge || typeof bridge.postMessage !== 'function') return null;
+    return {
+      kind: 'webview',
+      info: () => new Promise((resolve) => {
+        // The WebMessageListener replies asynchronously through `onmessage`.
+        // `previous` must exist before the timer can fire, or the timeout path
+        // throws on a stale reference.
+        const previous = bridge.onmessage;
+        let settled = false;
+        const finish = (value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          bridge.onmessage = previous;
+          resolve(value);
+        };
+        const timer = setTimeout(() => finish(null), 2500);
+        bridge.onmessage = (event) => {
+          try {
+            const parsed = JSON.parse(event.data);
+            if (!parsed || parsed.action !== 'appInfo') return;
+            finish(parsed);
+          } catch (_) { /* not our reply */ }
+        };
+        try { bridge.postMessage('{"action":"appInfo"}'); } catch (_) { finish(null); }
+      }),
+      install: (update) => { bridge.postMessage(JSON.stringify({ action: 'installUpdate', url: update.url, sha256: update.sha256 || '' })); return Promise.resolve(true); },
+    };
+  }
+
+  let appUpdatePromise = null;
+
+  async function checkAppUpdate() {
+    // One check per launch, no matter how many times the page re-renders.
+    if (appUpdatePromise) return appUpdatePromise;
+    appUpdatePromise = (async () => {
+      const bridge = nativeBridge();
+      if (!bridge) return null;
+      const info = await bridge.info();
+      if (!info || !(info.versionCode > 0)) return null;
+      try {
+        const query = new URLSearchParams({ platform: info.platform || 'android', versionCode: String(info.versionCode) });
+        if (info.abi) query.set('abi', info.abi);
+        const data = await api(`/app/release?${query.toString()}`);
+        return data?.update || null;
+      } catch (_) { return null; /* the update card is optional */ }
+    })();
+    return appUpdatePromise;
+  }
+
+  // The banner lives inside each page's markup, so paint it wherever it exists.
+  function paintAppUpdate(update) {
+    if (!update) return;
+    const banner = document.getElementById('app-update-banner');
+    if (!banner || banner.classList.contains('is-visible')) return;
+    banner.innerHTML = `<div class="update-banner__body"><strong>نسخهٔ ${escapeHtml(update.versionName)} آماده است</strong>
+      <small>${update.sizeBytes ? `${formatBytes(update.sizeBytes)} · ` : ''}${escapeHtml((update.notes || 'بهبود سرعت و رفع اشکال').slice(0, 90))}</small></div>
+      <button type="button" data-start-update="${escapeHtml(update.url)}" data-update-sha="${escapeHtml(update.sha256 || '')}">به‌روزرسانی</button>`;
+    banner.classList.add('is-visible');
   }
 
   async function renderAdvertiser(version) {
@@ -1535,9 +1780,11 @@
     button.disabled = true;
     button.innerHTML = '<span class="spinner"></span> در حال بررسی';
     try {
-      const data = await api('/auth/verify', { method: 'POST', body: JSON.stringify({ code }) });
+      const inviteCode = pendingInviteCode();
+      const data = await api('/auth/verify', { method: 'POST', body: JSON.stringify({ code, inviteCode: inviteCode || undefined }) });
       state.token = data.token;
       state.user = data.user;
+      clearInviteCode();
       localStorage.setItem(storageKey, data.token);
       updateAccountUI();
       const callback = state.pendingAfterAuth;
@@ -1887,7 +2134,64 @@
     }
     const adClick = event.target.closest('[data-ad-click]');
     if (adClick) recordAdEvent({ id: adClick.dataset.adClick, session: adClick.dataset.adSession }, 'click');
+
+    if (event.target.closest('[data-copy-invite]')) {
+      const field = document.getElementById('invite-url-field');
+      const value = field?.value || '';
+      try {
+        await navigator.clipboard.writeText(value);
+        toast('لینک دعوت کپی شد؛ حالا برای دوستانت بفرست.', 'success');
+      } catch {
+        field?.select();
+        toast('لینک انتخاب شد؛ با Ctrl+C کپی کنید.', 'info');
+      }
+      return;
+    }
+    if (event.target.closest('[data-share-invite]')) {
+      const url = document.getElementById('invite-url-field')?.value || '';
+      if (navigator.share) {
+        try { await navigator.share({ title: 'ویزوستن', text: 'با دعوت من در ویزوستن عضو شو و فیلم و سریال ببین:', url }); } catch { /* dismissed */ }
+      } else {
+        try { await navigator.clipboard.writeText(url); toast('مرورگر اشتراک‌گذاری ندارد؛ لینک کپی شد.', 'success'); } catch { toast('لینک را دستی کپی کنید.', 'error'); }
+      }
+      return;
+    }
+    const endSession = event.target.closest('[data-end-session]');
+    if (endSession) {
+      endSession.disabled = true;
+      try {
+        await api(`/me/sessions/${encodeURIComponent(endSession.dataset.endSession)}`, { method: 'DELETE' });
+        toast('آن دستگاه از حساب خارج شد.', 'success');
+        route();
+      } catch (error) { toast(apiErrorMessage(error), 'error'); endSession.disabled = false; }
+      return;
+    }
+    if (event.target.closest('[data-end-other-sessions]')) {
+      if (!window.confirm('همهٔ دستگاه‌ها به‌جز این یکی از حساب خارج می‌شوند. ادامه می‌دهید؟')) return;
+      try {
+        const result = await api('/me/sessions/revoke-others', { method: 'POST' });
+        toast(result.ended ? `${formatNumber(result.ended)} دستگاه از حساب خارج شد.` : 'دستگاه دیگری فعال نبود.', 'success');
+        route();
+      } catch (error) { toast(apiErrorMessage(error), 'error'); }
+      return;
+    }
+    const startUpdate = event.target.closest('[data-start-update]');
+    if (startUpdate) {
+      const bridge = nativeBridge();
+      const url = rawUrl(startUpdate.dataset.startUpdate);
+      if (!bridge || !url) { toast('به‌روزرسانی فقط در اپلیکیشن پشتیبانی می‌شود.', 'error'); return; }
+      startUpdate.disabled = true;
+      startUpdate.textContent = 'در حال دانلود…';
+      try {
+        await bridge.install({ url, sha256: startUpdate.dataset.updateSha || '' });
+        toast('دانلود نسخهٔ تازه آغاز شد؛ پس از پایان، نصب را تأیید کنید.', 'success');
+      } catch { toast('اجرای به‌روزرسانی ممکن نشد.', 'error'); startUpdate.disabled = false; }
+      return;
+    }
+
     if (event.target.closest('#logout-user')) {
+      // Ending the session server-side keeps the device out of the list above.
+      if (state.user?.sessionId) api(`/me/sessions/${encodeURIComponent(state.user.sessionId)}`, { method: 'DELETE' }).catch(() => {});
       state.token = ''; state.user = null; localStorage.removeItem(storageKey); updateAccountUI(); toast('از حساب خارج شدید.', 'success'); route();
     }
   });
@@ -2004,10 +2308,27 @@
     }
   });
 
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', () => {
+    route();
+    // Pages that host the banner are re-rendered from scratch; re-attach the
+    // update notice from the single cached result.
+    checkAppUpdate().then(paintAppUpdate);
+  });
   window.addEventListener('pagehide', () => state.player?.saveProgress?.(true));
+  // Native shells report download/hash/install progress on this event.
+  window.addEventListener('vizosten:update', (event) => {
+    const detail = event.detail || {};
+    const button = document.querySelector('[data-start-update]');
+    if (detail.action === 'updateFinished') {
+      if (button) { button.disabled = false; button.textContent = detail.installed ? 'نصب شد' : 'تلاش دوباره'; }
+      toast(detail.installed ? 'نسخهٔ تازه در حال نصب است.' : (detail.message || 'نصب کامل نشد.'), detail.installed ? 'success' : 'error');
+      return;
+    }
+    if (button && detail.message) button.textContent = detail.percent >= 0 ? `${formatNumber(detail.percent)}٪` : detail.message;
+  });
 
   async function initialize() {
+    rememberInviteCode();
     try {
       const tasks = [api('/config')];
       if (state.token) tasks.push(api('/me').catch(() => null));
@@ -2028,6 +2349,11 @@
       updateAccountUI();
       if (!window.location.hash) window.location.hash = '/home';
       else route();
+      // Let the splash fade once the first view has had a frame to paint.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        document.dispatchEvent(new CustomEvent('vizosten:ready'));
+        if (typeof window.__vizostenSplashDone === 'function') window.__vizostenSplashDone();
+      }));
     }
   }
 

@@ -1,7 +1,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   <uses-permission android:name="android.permission.INTERNET" />
-  <application android:name=".VizostenApplication" android:theme="@android:style/Theme.Material.NoActionBar" android:label="Vizosten | ویزوستن" android:icon="@drawable/app_icon" android:roundIcon="@drawable/app_icon" android:usesCleartextTraffic="false" android:allowBackup="false" android:supportsRtl="true">
+  <!-- In-app updates: Android 8+ only asks for REQUEST_INSTALL_PACKAGES; the
+       runtime check is done by the package manager before the install prompt. -->
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+  <application android:name=".VizostenApplication" android:theme="@android:style/Theme.Material.NoActionBar" android:label="Vizosten | ویزوستن" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher_round" android:usesCleartextTraffic="false" android:allowBackup="false" android:supportsRtl="true">
     <activity android:name=".NativePlayerActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden" />
+    <!-- Hands the verified APK to the installer; the path is limited to cache/updates. -->
+    <provider
+        android:name="androidx.core.content.FileProvider"
+        android:authorities="${applicationId}.updates"
+        android:exported="false"
+        android:grantUriPermissions="true">
+      <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths" />
+    </provider>
     <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize" android:configChanges="orientation|screenSize|keyboardHidden">
       <intent-filter>
         <action android:name="android.intent.action.MAIN" />

@@ -610,3 +610,39 @@ test('admin can hide an owner campaign while anonymous deletes are denied', asyn
   assert.ok(!(await call('/api/admin/ads/campaigns?owner=owner')).data.items.some((item) => item.id === id));
   assert.equal((await call(`/api/admin/ads/campaigns/${id}`, {method:'DELETE'})).status, 404);
 });
+
+test('owner publishes an app build and the public update feed serves it', async () => {
+  const empty = await call('/api/admin/app-releases');
+  assert.equal(empty.status, 200);
+  assert.equal(empty.data.android, null);
+  assert.ok(empty.data.abiLabels['arm64-v8a']);
+
+  const bad = await call('/api/admin/app-releases/android', { method: 'POST', body: { versionCode: 0, versionName: '' } });
+  assert.equal(bad.status, 422);
+
+  const published = await call('/api/admin/app-releases/android', { method: 'POST', body: {
+    versionCode: 14, versionName: '1.13.0', url: 'https://example.com/vizosten-1.13.0.apk', splitAbi: 'arm64-v8a', notes: 'پخش روان‌تر',
+  } });
+  assert.equal(published.status, 201);
+  assert.equal(published.data.build.versionCode, 14);
+
+  const newer = await call('/api/app/release?platform=android&versionCode=12&abi=arm64-v8a');
+  assert.equal(newer.status, 200);
+  assert.equal(newer.data.update.versionName, '1.13.0');
+  assert.equal(newer.data.update.url, 'https://example.com/vizosten-1.13.0.apk');
+  assert.equal((await call('/api/app/release?platform=android&versionCode=14&abi=arm64-v8a')).data.update, null);
+  assert.equal((await call('/api/app/release?platform=android&versionCode=12&abi=armeabi-v7a')).data.update, null);
+  assert.equal((await call('/api/app/release?platform=windows&versionCode=1')).data.update, null);
+
+  const windows = await call('/api/admin/app-releases/windows', { method: 'POST', body: {
+    versionCode: 5, versionName: '1.5.0', url: 'https://example.com/Vizosten-Setup-1.5.0.exe',
+  } });
+  assert.equal(windows.status, 201);
+  const feed = await call('/api/app/releases');
+  assert.equal(feed.data.android.versionCode, 14);
+  assert.equal(feed.data.windows.versionCode, 5);
+
+  assert.equal((await call('/api/admin/app-releases/android', { method: 'DELETE' })).status, 200);
+  assert.equal((await call('/api/admin/app-releases')).data.android, null);
+  assert.equal((await call('/api/app/release?platform=android&versionCode=1')).data.update, null);
+});

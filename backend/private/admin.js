@@ -27,6 +27,8 @@
     .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
   const fa = (value) => String(value ?? '').replace(/[0-9]/g, (digit) => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]);
   const faNum = (value) => fa(Number(value || 0).toLocaleString('en-US'));
+  // Kept separate from esc(): attribute values also need quotes and newlines folded.
+  const attr = (value) => esc(value).replace(/\n/g, ' ');
   const compact = (value) => {
     const number = Number(value || 0);
     if (number >= 1_000_000) return `${fa((number / 1_000_000).toFixed(1))}M`;
@@ -121,14 +123,16 @@
 
   /* ------------------------------------------------------------------ api */
   async function api(path, options = {}) {
-    const headers = { ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...options.headers };
+    // Multipart bodies (large APK/EXE uploads) must not get a JSON content type.
+    const multipart = options.body instanceof FormData;
+    const headers = { ...(options.body !== undefined && !multipart ? { 'Content-Type': 'application/json' } : {}), ...options.headers };
     const method = options.method || 'GET';
     if (method !== 'GET') headers['X-CSRF-Token'] = state.csrf;
     const response = await fetch(path, {
       method,
       credentials: 'same-origin',
       headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body: options.body !== undefined ? (multipart ? options.body : JSON.stringify(options.body)) : undefined,
     });
     if (response.status === 401 || response.status === 404) {
       const data = await response.json().catch(() => ({}));
@@ -211,6 +215,7 @@
     ads: renderAds,
     adsettings: renderAdSettings,
     coupons: renderCoupons,
+    releases: renderReleases,
     deploy: renderDeploy,
     guide: renderGuide,
   };
@@ -2121,7 +2126,14 @@
         <article class="panel"><div class="panel__head"><div><h2>پخش آنلاین</h2><p>گزینه‌های کنترل پلیر و محدودیت نشست</p></div></div><div class="panel__body setting-grid">
           ${check('player.enabled', 'فعال‌بودن پخش آنلاین', 'خاموش‌کردن کامل پخش آنلاین')}
           ${check('player.button_visible', 'نمایش دکمه پخش آنلاین', 'نمایش دکمه برای کاربران')}
-        </div></article><button class="button button--primary" type="submit">ذخیره تنظیمات</button>
+        </div></article>
+        <article class="panel"><div class="panel__head"><div><h2>دعوت از دوستان</h2><p>کد دعوت و پاداش؛ پاداش فقط یک‌بار برای هر دوست تازه پرداخت می‌شود</p></div></div><div class="panel__body setting-grid">
+          ${check('referral.enabled', 'فعال‌بودن برنامهٔ دعوت', 'خاموش‌کردن، بخش دعوت را از پروفایل کاربر پنهان می‌کند')}
+          ${text('referral.reward_amount', 'پاداش هر دعوت موفق (تومان، ۰ = بدون پاداش نقدی)', 'به کیف پول تبلیغات دعوت‌کننده اضافه می‌شود.', 'type="number" min="0" max="100000000"')}
+          ${text('referral.title', 'عنوان بخش دعوت در پروفایل', 'کوتاه و انگیزشی؛ حداکثر ۱۲۰ نویسه.', 'maxlength="120"')}
+        </div></article>
+        <article class="panel"><div class="panel__head"><div><h2>به‌روزرسانی اپلیکیشن‌ها</h2><p>نسخهٔ منتشرشدهٔ اندروید و ویندوز، مستقیم از داخل اپ دانلود و نصب می‌شود.</p></div></div><div class="panel__body"><a class="button button--ghost" href="#/app-releases">مدیریت نسخه‌های اپلیکیشن</a></div></article>
+        <button class="button button--primary" type="submit">ذخیره تنظیمات</button>
       </form></section>`;
   }
 
@@ -2195,6 +2207,91 @@
       await api(`/api/admin/coupons/${encodeURIComponent(button.dataset.couponDelete)}`, { method: 'DELETE' });
       toast('کد تخفیف حذف شد.', 'success');
       await renderCoupons();
+    } catch (error) {
+      toast(error.message, 'error');
+      button.disabled = false;
+    }
+  });
+
+  /* ------------------------------------------------------- app releases */
+  async function renderReleases(message) {
+    const root = $('#view-root');
+    root.innerHTML = '<section class="view"><div class="skeleton" style="height:260px"></div></section>';
+    const data = await api('/api/admin/app-releases');
+    const platformCard = (platform, label, hint) => {
+      const build = data[platform];
+      const abiOptions = Object.entries(data.abiLabels || {}).map(([value, text]) =>
+        `<option value="${attr(value)}" ${build?.splitAbi === value ? 'selected' : ''}>${esc(text)}</option>`).join('');
+      return `<article class="panel"><div class="panel__head"><div><h2>${esc(label)}</h2><p>${esc(hint)}</p></div>
+        ${build ? `<button class="button button--danger button--xs" type="button" data-release-delete="${platform}">حذف نسخه</button>` : ''}</div>
+        <div class="panel__body">
+          ${build ? `<div class="release-current"><div><span>نسخهٔ منتشرشده</span><b dir="ltr">${esc(build.versionName)} · ${faNum(build.versionCode)}</b></div>
+            <div><span>حجم</span><b>${build.sizeBytes ? `${faNum((build.sizeBytes / 1048576).toFixed(1))} مگابایت` : '—'}</b></div>
+            <div><span>تاریخ انتشار</span><b>${esc(String(build.publishedAt || '').replace('T', ' ').slice(0, 16))}</b></div>
+            <div><span>فایل</span><b dir="ltr" class="release-url">${esc(build.url)}</b></div></div>
+            ${build.notes ? `<p class="muted release-notes">${esc(build.notes)}</p>` : ''}` : '<p class="muted">هنوز نسخه‌ای برای این سکو منتشر نشده است. کاربران پیام «نسخهٔ جدید موجود نیست» نمی‌بینند.</p>'}
+          <form class="settings-form release-form" data-release-form="${platform}">
+            <div class="setting-grid">
+              <label class="field"><span>شمارهٔ نسخه (versionCode)</span><input class="input" name="versionCode" type="number" min="1" max="999999" required value="${build ? build.versionCode + 1 : 1}"></label>
+              <label class="field"><span>نام نسخه (versionName)</span><input class="input" name="versionName" maxlength="40" required value=""></label>
+              ${platform === 'android' ? `<label class="field"><span>معماری فایل</span><select class="input" name="splitAbi">${abiOptions}<option value="universal" ${build?.splitAbi === 'universal' ? 'selected' : ''}>همهٔ معماری‌ها (Universal)</option></select></label>` : ''}
+              <label class="field"><span>فایل نصب</span><input class="input" name="build" type="file" accept="${platform === 'android' ? '.apk,.aab,.zip' : '.exe,.msi,.zip'}"><small class="muted">حداکثر ${faNum(220)} مگابایت. می‌توانید به‌جای فایل، نشانی HTTPS بدهید.</small></label>
+              <label class="field"><span>یا نشانی HTTPS فایل</span><input class="input" name="url" dir="ltr" placeholder="https://…"></label>
+            </div>
+            <label class="field"><span>توضیح تغییرات</span><textarea class="input" name="notes" rows="3" maxlength="1200" placeholder="چه چیزی بهتر شده؟"></textarea></label>
+            <label class="setting-check"><input type="checkbox" name="mandatory"><span><b>به‌روزرسانی اجباری</b><small>تا وقتی کاربر نسخهٔ تازه را نصب نکند، اپ باز نمی‌شود.</small></span></label>
+            <button class="button button--primary" type="submit">انتشار این نسخه</button>
+          </form>
+        </div></article>`;
+    };
+    root.innerHTML = `<section class="view">
+      <div class="page-head"><div><h1>نسخه‌های اپلیکیشن</h1><p>آپدیت داخلی: اپ اندروید و ویندوز هنگام اجرا نسخهٔ تازه را می‌بینند، خودشان دانلود و نصب می‌کنند.</p></div></div>
+      ${message ? `<div class="callout callout--success">${ICONS.check || ''}<span>${esc(message)}</span></div>` : ''}
+      <div class="callout">${ICONS.info || ''}<span>فایل APK/EXE پس از انتشار در مسیر <code dir="ltr">/uploads/apps/</code> می‌نشیند و از <code dir="ltr">/api/app/release</code> به اپ‌ها داده می‌شود. نسخهٔ درون‌ساخت فعلی: <b dir="ltr">${esc(data.built?.versionName || '—')}${data.built?.versionCode ? ` · ${faNum(data.built.versionCode)}` : ''}</b></span></div>
+      <div class="release-grid">
+        ${platformCard('android', 'اندروید', 'هر معماری فایل جدا دارد؛ اپ فقط نسخهٔ معماری خودش را دانلود می‌کند.')}
+        ${platformCard('windows', 'ویندوز', 'نصب‌کنندهٔ NSIS؛ اپ نسخهٔ تازه را دانلود و اجرا می‌کند.')}
+      </div>
+    </section>`;
+  }
+
+  document.addEventListener('submit', async (event) => {
+    const form = event.target.closest('[data-release-form]');
+    if (!form) return;
+    event.preventDefault();
+    const platform = form.dataset.releaseForm;
+    const button = $('button[type="submit"]', form);
+    const file = $('[name="build"]', form)?.files?.[0] || null;
+    const body = new FormData();
+    body.append('versionCode', $('[name="versionCode"]', form).value);
+    body.append('versionName', $('[name="versionName"]', form).value);
+    body.append('notes', $('[name="notes"]', form).value);
+    body.append('url', $('[name="url"]', form).value.trim());
+    if ($('[name="splitAbi"]', form)) body.append('splitAbi', $('[name="splitAbi"]', form).value);
+    if ($('[name="mandatory"]', form)?.checked) body.append('mandatory', '1');
+    if (file) body.append('build', file);
+    button.disabled = true;
+    try {
+      // FormData needs the CSRF header but no JSON content type.
+      const result = await api(`/api/admin/app-releases/${platform}`, { method: 'POST', body });
+      toast(`نسخه ${result.build?.versionName || ''} منتشر شد.`, 'success');
+      await renderReleases(`نسخهٔ ${platform === 'android' ? 'اندروید' : 'ویندوز'} با موفقیت منتشر شد.`);
+    } catch (error) {
+      toast(error.message, 'error');
+      button.disabled = false;
+    }
+  });
+
+  document.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-release-delete]');
+    if (!button) return;
+    const platform = button.dataset.releaseDelete;
+    if (!(await confirmDialog({ title: 'حذف نسخهٔ منتشرشده', message: 'با حذف این نسخه، اپ‌ها دیگر به‌روزرسانی دریافت نمی‌کنند. ادامه می‌دهید؟', confirmLabel: 'حذف نسخه' }))) return;
+    button.disabled = true;
+    try {
+      await api(`/api/admin/app-releases/${platform}`, { method: 'DELETE' });
+      toast('نسخه حذف شد.', 'success');
+      await renderReleases();
     } catch (error) {
       toast(error.message, 'error');
       button.disabled = false;

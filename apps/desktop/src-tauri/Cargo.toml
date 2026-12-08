@@ -10,6 +10,12 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+# Update downloads: rustls-backed HTTP client, no OpenSSL on the build machine.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+# Checksum verification before the installer runs.
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [profile.release]
 panic = "abort"

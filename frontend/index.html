@@ -13,22 +13,66 @@
   <link rel="apple-touch-icon" href="/icons/icon-180.png">
   <meta name="color-scheme" content="dark">
   <meta name="description" content="ویزوستن؛ تماشای آنلاین و دریافت امن فیلم و سریال از تلگرام">
+  <!-- All social/preview art comes from the one master image (see /icons/splash.jpg). -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Vizosten">
+  <meta property="og:title" content="Vizosten | ویزوستن">
+  <meta property="og:description" content="فیلم، سریال، هرجا — تماشای آنلاین و دریافت امن">
+  <meta property="og:image" content="/icons/og-image.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="/icons/og-image.jpg">
+  <link rel="preload" as="image" href="/icons/backdrop-1200.jpg" media="(min-width: 900px)">
   <title>Vizosten | ویزوستن</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=22">
+  <link rel="stylesheet" href="/styles.css?v=23">
 </head>
 <body class="bg-black text-white antialiased selection:bg-purple-600 selection:text-white">
-  <div id="app-splash" class="app-splash" hidden role="status" aria-label="ویزوستن، در حال بارگذاری">
-    <div class="app-splash-content"><img src="/icons/splash.jpg" alt="Vizosten | فیلم، سریال، هرجا"><div class="app-splash-loader" aria-hidden="true"></div></div>
+  <div id="app-splash" class="app-splash" role="status" aria-label="ویزوستن، در حال بارگذاری">
+    <div class="app-splash-aurora" aria-hidden="true"></div>
+    <div class="app-splash-content">
+      <div class="splash-logo">
+        <img src="/icons/splash.jpg" alt="" aria-hidden="true">
+        <div class="splash-ring" aria-hidden="true"><span></span><span></span><span></span></div>
+      </div>
+      <div class="splash-names">
+        <strong>ویزوستن</strong>
+        <small>VIZOSTEN</small>
+      </div>
+      <div class="splash-reel" aria-hidden="true">
+        <i></i><i></i><i></i><i></i><i></i>
+      </div>
+      <p class="splash-hint">فیلم، سریال، هرجا</p>
+    </div>
   </div>
   <script>
-    if (window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true) {
-      const splash = document.getElementById('app-splash');
-      splash.hidden = false;
-      setTimeout(() => { splash.classList.add('is-leaving'); setTimeout(() => splash.remove(), 200); }, 1500);
-    }
+    (function () {
+      var splash = document.getElementById('app-splash');
+      if (!splash) return;
+      var started = Date.now();
+      // Respect a reduced-motion preference: no reel, no wait.
+      var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      var minimum = calm ? 0 : 1150; // long enough to enjoy the reel, short enough to feel instant
+      var finished = false;
+      function finish() {
+        if (finished) return;
+        finished = true;
+        var wait = Math.max(0, minimum - (Date.now() - started));
+        setTimeout(function () {
+          splash.classList.add('is-leaving');
+          setTimeout(function () { splash.remove(); }, 320);
+        }, wait);
+      }
+      // The SPA calls this when the first view is painted; the timer is a safety net.
+      window.__vizostenSplashDone = finish;
+      document.addEventListener('vizosten:ready', finish);
+      if (document.readyState === 'complete') setTimeout(finish, minimum);
+      else window.addEventListener('load', finish);
+      setTimeout(finish, 4200);
+    }());
   </script>
   <a class="skip-link" href="#main-content">رفتن به محتوای اصلی</a>
   <div id="ambient" aria-hidden="true"></div>
@@ -88,6 +132,6 @@
   <noscript><div class="noscript">برای اجرای ویزوستن، جاوااسکریپت مرورگر را فعال کنید.</div></noscript>
   <script>if ('serviceWorker' in navigator) addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));</script>
   <script src="/campaign-date.js?v=1" defer></script>
-  <script src="/app.js?v=25" defer></script>
+  <script src="/app.js?v=26" defer></script>
 </body>
 </html>

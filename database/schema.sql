@@ -64,13 +64,57 @@ CREATE TABLE IF NOT EXISTS users (
   phone_last4 CHAR(4) CHARACTER SET ascii NULL,
   role ENUM('user', 'advertiser') NOT NULL DEFAULT 'user',
   status ENUM('active', 'suspended', 'deleted') NOT NULL DEFAULT 'active',
+  -- Telegram profile photo points at the photo file itself; the light hash is
+  -- only compared client-side to detect a replacement.
+  tg_photo_url VARCHAR(2048) NULL,
+  tg_photo_hash VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  tg_photo_synced_at TIMESTAMP(3) NULL,
+  -- Referral program: who invited this account, the invite link token, and
+  -- whether this account has already been rewarded for a successful invitation.
+  referral_code VARCHAR(16) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  referred_by BIGINT UNSIGNED NULL,
+  referral_rewarded_at TIMESTAMP(3) NULL,
   last_login_at TIMESTAMP(3) NULL,
   created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   updated_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
   PRIMARY KEY (id),
   UNIQUE KEY uq_users_tg_user_id (tg_user_id),
   UNIQUE KEY uq_users_tg_chat_id (tg_chat_id),
-  KEY idx_users_role_status (role, status)
+  UNIQUE KEY uq_users_referral_code (referral_code),
+  KEY idx_users_referred_by (referred_by),
+  KEY idx_users_role_status (role, status),
+  CONSTRAINT fk_users_referred_by FOREIGN KEY (referred_by) REFERENCES users(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- One row per signed-in device/browser. The JWT carries the row id (SESSION_TTL),
+-- so revoking a row ends that session on its next request.
+CREATE TABLE IF NOT EXISTS user_sessions (
+  id CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  platform ENUM('web', 'android', 'windows', 'pwa', 'other') NOT NULL DEFAULT 'web',
+  device_name VARCHAR(120) NULL,
+  ip_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  user_agent VARCHAR(500) NULL,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  last_seen_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  revoked_at TIMESTAMP(3) NULL,
+  PRIMARY KEY (id),
+  KEY idx_user_sessions_user (user_id, revoked_at, last_seen_at),
+  CONSTRAINT fk_user_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Referral ledger: one row per successful invite, created exactly once.
+CREATE TABLE IF NOT EXISTS referral_rewards (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  referrer_id BIGINT UNSIGNED NOT NULL,
+  invitee_id BIGINT UNSIGNED NOT NULL,
+  reward_days SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (id),
+  UNIQUE KEY uq_referral_invitee (invitee_id),
+  KEY idx_referral_referrer (referrer_id, created_at),
+  CONSTRAINT fk_referral_referrer FOREIGN KEY (referrer_id) REFERENCES users(id) ON DELETE CASCADE,
+  CONSTRAINT fk_referral_invitee FOREIGN KEY (invitee_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS login_codes (

@@ -3,27 +3,66 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="refresh" content="2;url=https://namdarcompost.ir/#/home">
+  <meta http-equiv="refresh" content="3;url=https://namdarcompost.ir/#/home">
   <title>Vizosten | ویزوستن</title>
   <style>
     * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: radial-gradient(ellipse at 20% 40%, #241403, transparent 40%), radial-gradient(ellipse at 80% 75%, #160826, transparent 40%), #000; color: #f7c05a; font-family: system-ui, sans-serif; }
-    main { text-align: center; width: min(100vw, 1000px); animation: appear .7s ease-out both; }
-    img { display: block; width: 100%; height: auto; }
-    .loader { width: 110px; height: 2px; margin: 24px auto; background: #3e2a12; overflow: hidden; border-radius: 8px; }
-    .loader::after { content: ''; display: block; width: 45%; height: 100%; background: #ffb92f; box-shadow: 0 0 12px #ffb92f; animation: sweep 1s ease-in-out infinite alternate; }
-    a { color: #e4b566; font-size: 13px; }
-    @keyframes appear { from { opacity: 0; transform: translateY(12px); } }
-    @keyframes sweep { to { transform: translateX(125%); } }
+    body {
+      margin: 0; min-height: 100vh; display: grid; place-items: center; overflow: hidden;
+      background: radial-gradient(ellipse at 20% 35%, #241403, transparent 42%),
+                  radial-gradient(ellipse at 80% 78%, #0d1a18, transparent 42%),
+                  radial-gradient(ellipse at 60% 10%, #160826, transparent 45%), #000;
+      color: #f7c05a; font-family: system-ui, sans-serif;
+    }
+    main { text-align: center; width: min(88vw, 420px); animation: appear .8s cubic-bezier(.16,1,.3,1) both; }
+    .badge { position: relative; width: min(64vw, 248px); aspect-ratio: 1; margin: 0 auto; display: grid; place-items: center; }
+    .badge img {
+      width: 100%; height: 100%; object-fit: cover; object-position: 20% 50%; border-radius: 50%;
+      mask-image: radial-gradient(circle, #000 56%, transparent 70%);
+      -webkit-mask-image: radial-gradient(circle, #000 56%, transparent 70%);
+      filter: saturate(1.16) contrast(1.06) drop-shadow(0 18px 44px rgba(255,160,30,.25));
+      animation: breathe 4.2s ease-in-out infinite;
+    }
+    .ring { position: absolute; inset: 0; border-radius: 50%; border: 1.5px solid transparent;
+      border-top-color: rgba(255,185,47,.85); border-right-color: rgba(229,9,20,.4);
+      animation: spin 2.6s linear infinite; }
+    .ring:nth-of-type(2) { inset: 7%; border-top-color: rgba(45,190,180,.65); border-right-color: transparent; animation-duration: 3.8s; animation-direction: reverse; }
+    h1 { margin: 2px 0 0; font-size: 34px; font-weight: 900; letter-spacing: -.02em;
+      background: linear-gradient(180deg, #fff 22%, #ffd27a 80%); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
+    .latin { margin: 2px 0 0; font-size: 11px; font-weight: 800; letter-spacing: .42em; color: #f0b04a; direction: ltr; }
+    .reel { display: flex; justify-content: center; gap: 10px; margin-top: 24px; height: 30px; align-items: center; }
+    .reel i { width: 9px; height: 9px; border-radius: 3px; background: #ffb92f; opacity: .25; animation: reel 1.15s ease-in-out infinite; }
+    .reel i:nth-child(2) { animation-delay: .12s; background: #ff8a3d; }
+    .reel i:nth-child(3) { animation-delay: .24s; background: #e50914; }
+    .reel i:nth-child(4) { animation-delay: .36s; background: #ff8a3d; }
+    .reel i:nth-child(5) { animation-delay: .48s; }
+    .hint { margin: 14px 0 0; font-size: 12px; color: #8d8d99; }
+    a { display: inline-block; margin-top: 10px; color: #e4b566; font-size: 12px; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    @keyframes appear { from { opacity: 0; transform: translateY(16px) scale(.97); } }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.035); } }
+    @keyframes reel { 0%,100% { opacity: .22; transform: translateY(0) scaleY(.8); } 40% { opacity: 1; transform: translateY(-7px) scaleY(1.25); } }
     @media (prefers-reduced-motion: reduce) { *, *::after { animation: none !important; } }
   </style>
 </head>
 <body>
-  <main aria-label="ویزូستن، در حال بارگذاری">
-    <img src="logo.jpg" alt="Vizosten | فیلم، سریال، هرجا">
-    <div class="loader" aria-hidden="true"></div>
+  <main aria-label="ویزوستن، در حال بارگذاری">
+    <div class="badge">
+      <img src="logo.jpg" alt="">
+      <span class="ring" aria-hidden="true"></span>
+      <span class="ring" aria-hidden="true"></span>
+    </div>
+    <h1>ویزوستن</h1>
+    <p class="latin">VIZOSTEN</p>
+    <div class="reel" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <p class="hint">فیلم، سریال، هرجا</p>
     <a href="https://namdarcompost.ir/#/home">ورود به ویزوستن</a>
   </main>
-  <script>setTimeout(() => location.replace('https://namdarcompost.ir/#/home'), 1500);</script>
+  <script>
+    // The Rust shell checks for a newer build in parallel; it may cancel this
+    // redirect by navigating itself. Keep the fallback for offline launches.
+    setTimeout(() => location.replace('https://namdarcompost.ir/#/home'), 2200);
+  </script>
 </body>
 </html>

@@ -45,7 +45,22 @@ npm run build:css
 mysql -u CPANEL_DB_USER -p CPANEL_DB_NAME < ~/filmwork/database/schema.sql
 ```
 
-Schema از InnoDB و `utf8mb4` استفاده می‌کند و جدول‌ها را idempotent می‌سازد. جدول‌های `playback_progress` و `download_history` به‌ترتیب ادامه‌تماشا و تاریخچه ارسال فایل را نگه می‌دارند؛ شماره تلفن یا متن خصوصی تلگرام در این جدول‌ها ذخیره نمی‌شود. برای ارتقای ساختارهای موجود از migrationهای مربوط استفاده کنید؛ اجرای مجدد schema ستون‌های جدید را به جدول موجود اضافه نمی‌کند. در پایان یک procedure نگه‌داری به نام `promote_media_fallback` ایجاد می‌شود. API برای بازیابی به procedure وابسته نیست و همان جابه‌جایی را داخل transaction و با `SELECT ... FOR UPDATE` انجام می‌دهد. اگر host اجازه `CREATE ROUTINE` نمی‌دهد، فقط بخش بین `DROP PROCEDURE` و آخر فایل را حذف و import را تکرار کنید.
+Schema از InnoDB و `utf8mb4` استفاده می‌کند و جدول‌ها را idempotent می‌سازد. جدول‌های `playback_progress` و `download_history` به‌ترتیب ادامه‌تماشا و تاریخچه ارسال فایل را نگه می‌دارند؛ شماره تلفن یا متن خصوصی تلگرام در این جدول‌ها ذخیره نمی‌شود. برای ارتقای ساختارهای موجود از migrationهای مربوط استفاده کنید؛ اجرای مجدد schema ستون‌های جدید را به جدول موجود اضافه نمی‌کند.
+
+### migrationهای جدید (دسامبر ۲۰۲۶): عکس پروفایل، دعوت دوستان و دستگاه‌های فعال
+
+برای نصب‌های موجود، این فایل را یک‌بار اجرا کنید (اجرای دوباره بی‌خطر است):
+
+```bash
+mysql -u CPANEL_DB_USER -p CPANEL_DB_NAME < ~/filmwork/database/migrations/2026-12-profile-referrals-sessions.sql
+```
+
+این migration به `users` ستون‌های `tg_photo_url`، `tg_photo_hash`، `tg_photo_synced_at`، `referral_code`، `referred_by` و `referral_rewarded_at` را اضافه می‌کند و جدول‌های `user_sessions` و `referral_rewards` را می‌سازد. تا وقتی این فایل اجرا نشده باشد:
+
+- ورود کاربران همچنان کار می‌کند (توکن‌ها شناسهٔ نشست ندارند و بررسی لغو انجام نمی‌شود)،
+- صفحهٔ پروفایل بدون عکس تلگرام، کارت دعوت و فهرست دستگاه‌ها بالا می‌آید و خطا نمی‌دهد.
+
+پس از اجرا، برای هر ورود یک ردیف در `user_sessions` ساخته می‌شود و «پایان دادن به دستگاه» واقعاً توکن آن دستگاه را باطل می‌کند. عکس پروفایل فقط زمانی گرفته می‌شود که `AUTH_BOT_TOKEN` معتبر باشد و کاربر عکس عمومی داشته باشد؛ فایل‌ها در `backend/uploads/profiles/` نوشته می‌شوند و همان مسیر استاتیک `/uploads` آن‌ها را سرو می‌کند. در پایان یک procedure نگه‌داری به نام `promote_media_fallback` ایجاد می‌شود. API برای بازیابی به procedure وابسته نیست و همان جابه‌جایی را داخل transaction و با `SELECT ... FOR UPDATE` انجام می‌دهد. اگر host اجازه `CREATE ROUTINE` نمی‌دهد، فقط بخش بین `DROP PROCEDURE` و آخر فایل را حذف و import را تکرار کنید.
 
 ## 4) ساخت کلیدها و `.env`
 
