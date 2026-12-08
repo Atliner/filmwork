@@ -140,3 +140,34 @@ test('the panel explains platform 5xx instead of showing a bare status code', ()
   // The unreachable-GitHub state is shown before the buttons, from status.
   assert.match(admin, /status\.upstreamError \?/);
 });
+
+test('a private repo without a token is reported as missing auth, not a bad branch', () => {
+  const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+  // GitHub returns 404 (not 401) to an unauthenticated read of a private repo.
+  assert.match(server, /GITHUB_NOT_AUTHORIZED/);
+  assert.match(server, /const tokenConfigured = Boolean\(process\.env\.GITHUB_TOKEN\)/);
+  assert.match(server, /اگر مخزن خصوصی است/);
+});
+
+test('a missing audio migration degrades the listing instead of breaking it', () => {
+  const store = fs.readFileSync(path.join(__dirname, '../services/contentStore.js'), 'utf8');
+  assert.match(store, /CONTENT_COLUMN_LIST/);
+  // The retry loop must recognise the field error and drop the named columns.
+  assert.match(store, /error\.code !== 'ER_BAD_FIELD_ERROR'/);
+  assert.match(store, /missingColumns\(error, contentColumns, 'c'\)/);
+  assert.match(store, /missingColumns\(error, botUrls, 'ml'\)/);
+  // An all-columns-missing case must not emit `SELECT` with nothing after it.
+  assert.match(store, /contentColumns\.length === missingContent\.length/);
+});
+
+test('missingColumns extracts only the columns the server named', () => {
+  const store = fs.readFileSync(path.join(__dirname, '../services/contentStore.js'), 'utf8');
+  const block = store.match(/function missingColumns\(error, columns, alias\) \{[\s\S]*?\n\}/);
+  assert.ok(block, 'missingColumns must exist');
+  const missingColumns = new Function(`${block[0]}; return missingColumns;`)();
+  const error = { sqlMessage: "Unknown column 'ml.audio_link_primary' in 'SELECT'" };
+  const columns = ['tg_link_primary', 'audio_link_primary', 'audio_link_fallback_1'];
+  assert.deepEqual(missingColumns(error, columns, 'ml'), ['audio_link_primary']);
+  // A message naming nothing must not silently drop the whole list.
+  assert.deepEqual(missingColumns({ sqlMessage: 'some other failure' }, columns, 'ml'), []);
+});

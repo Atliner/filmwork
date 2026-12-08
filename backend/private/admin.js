@@ -2394,7 +2394,7 @@
           ${!result.restartRequested && !dryRun && files.length ? '<p class="muted" style="font-size:12px">یک ری‌استارت دیگر از قبل در صف بود؛ همان کافی است.</p>' : ''}
         </div>`;
       } catch (error) {
-        const offline = ['GITHUB_UNREACHABLE', 'GITHUB_TIMEOUT', 'GITHUB_TLS', 'GITHUB_UNAVAILABLE', 'GITHUB_BRANCH_NOT_FOUND'].includes(error.code)
+        const offline = ['GITHUB_UNREACHABLE', 'GITHUB_TIMEOUT', 'GITHUB_TLS', 'GITHUB_UNAVAILABLE', 'GITHUB_BRANCH_NOT_FOUND', 'GITHUB_NOT_AUTHORIZED'].includes(error.code)
           || [502, 503, 504].includes(error.status);
         // A blocked/TLS-broken GitHub is not a dead end: the same code is one
         // terminal command away, so hand the operator that command.

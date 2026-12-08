@@ -1907,7 +1907,15 @@ async function githubFetch(pathname) {
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
   const response = await githubRequest(`https://api.github.com${pathname}`, { headers });
   if (response.status === 404) {
-    throw new AppError(502, 'GITHUB_BRANCH_NOT_FOUND', `شاخه یا مخزن پیدا نشد (${pathname}). مقدار GITHUB_REPO و شاخه را در .env بررسی کنید.`);
+    // GitHub answers 404 — not 401/403 — for a private repository when it is not
+    // authenticated. That is the single most common cause of a failed panel
+    // deploy, and "branch not found" sends the operator hunting in the wrong
+    // place, so say which of the two it is.
+    const tokenConfigured = Boolean(process.env.GITHUB_TOKEN);
+    if (!tokenConfigured) {
+      throw new AppError(502, 'GITHUB_NOT_AUTHORIZED', `گیت‌هاب مخزن ${process.env.GITHUB_REPO || ''} را پیدا نکرد. اگر مخزن خصوصی است، در .env مقدار GITHUB_TOKEN را تنظیم کنید (توکن fine-grained با دسترسی فقط‌خواندنی Contents) و سرویس Node را ری‌استارت کنید. اگر مخزن عمومی است، املای GITHUB_REPO و نام شاخه را بررسی کنید.`);
+    }
+    throw new AppError(502, 'GITHUB_BRANCH_NOT_FOUND', `شاخه یا مخزن پیدا نشد (${pathname})؛ توکن تنظیم شده ولی دسترسی به این مخزن ندارد یا نام شاخه اشتباه است. دسترسی Contents توکن و مقدار GITHUB_BRANCH را بررسی کنید.`);
   }
   if (!response.ok) {
     throw new AppError(502, 'GITHUB_UNAVAILABLE', `ارتباط با گیت‌هاب ناموفق بود (${response.status}).`);
@@ -2141,6 +2149,17 @@ app.get('/api/admin/diagnostics', requireAdmin, asyncRoute(async (_req, res) => 
     check('بنر توقف و ویدیوی قبل از دانلود', report.migrations.pauseBannerDownloadVideo, report.migrations.pauseBannerDownloadVideo ? null : 'پس از پشتیبان‌گیری و اجرای migrationهای قبلی، فایل 2026-11-pause-banner-download-video.sql را اجرا کنید.');
     report.migrations.permanentDeletion = await tableExists('ad_financial_archive') && await tableExists('ad_financial_placement_rates') && await columnExists('wallet_transactions', 'campaign_public_id') && await columnExists('admin_events', 'content_asset_id') && await columnExists('admin_events', 'ad_public_id');
     check('حذف قطعی و حفظ اطلاعات مالی', report.migrations.permanentDeletion, report.migrations.permanentDeletion ? null : 'پس از بکاپ و migrationهای قبلی، فایل 2026-11-permanent-deletion-finance.sql را اجرا کنید.');
+    // The audio columns are read by the content listing's media-count subquery;
+    // without them every listing request fails with ER_BAD_FIELD_ERROR.
+    const audioColumns = ['audio_link_primary', 'audio_link_fallback_1', 'audio_link_fallback_2', 'audio_link_fallback_3', 'audio_primary_message_id', 'audio_fallback_1_message_id', 'audio_fallback_2_message_id', 'audio_fallback_3_message_id'];
+    const audioRows = await query(`SELECT column_name AS columnName FROM information_schema.columns
+      WHERE table_schema = DATABASE() AND table_name = 'media_links'
+        AND column_name IN (${audioColumns.map((_, index) => `:audio${index}`).join(', ')})`,
+      Object.fromEntries(audioColumns.map((column, index) => [`audio${index}`, column])));
+    const audioPresent = new Set(audioRows.map((row) => row.columnName));
+    const audioMissing = audioColumns.filter((column) => !audioPresent.has(column));
+    report.migrations.telegramAudio = audioMissing.length === 0;
+    check('ستون‌های صدا در media_links', report.migrations.telegramAudio, audioMissing.length ? `ستون‌های موجودنشده: ${audioMissing.join('، ')}. migration 2026-11-telegram-audio-tracks.sql را اجرا کنید؛ تا آن زمان فهرست آثار همچنان باز می‌شود ولی تعداد لینک‌ها ناقص است.` : null);
 
   } catch (error) {
     check('بررسی ساختار دیتابیس', false, error.message);
