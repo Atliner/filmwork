@@ -143,7 +143,15 @@
     }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const base = data?.error?.message || `درخواست ناموفق بود (${response.status})`;
+      // A platform-level 502/504 (Passenger, LiteSpeed, CloudLinux) is served as
+      // HTML, so there is no `error` object to read. Explaining the likely cause
+      // is far more useful than a bare "درخواست ناموفق بود (502)".
+      const platformMessage = [502, 504].includes(response.status)
+        ? 'پروسهٔ Node پاسخ را کامل برنگرداند (ری‌استارت، timeout یا قطع دسترسی به سرویس بیرونی). چند لحظه صبر کنید و صفحه را تازه کنید؛ اگر تکرار شد لاگ Node در cPanel را ببینید.'
+        : response.status === 503
+          ? 'سرویس Node در دسترس نیست؛ در cPanel وضعیت Node.js App و لاگ راه‌اندازی را بررسی کنید.'
+          : null;
+      const base = data?.error?.message || platformMessage || `درخواست ناموفق بود (${response.status})`;
       const code = data?.error?.code ? ` · ${data.error.code}` : '';
       const requestId = data?.error?.requestId ? ` · کد پیگیری ${data.error.requestId}` : '';
       const error = new Error(`${base}${code}${requestId}`);
@@ -2299,17 +2307,24 @@
   });
 
   /* --------------------------------------------------------------- deploy */
-  const DEPLOY_SNIPPETS = {
-    'deploy-manual': 'cd ~/filmwork && git fetch origin && git reset --hard origin/main',
-    'deploy-css': 'cd ~/filmwork/backend && npm run build:css',
-    'deploy-restart': 'mkdir -p ~/filmwork/backend/tmp && touch ~/filmwork/backend/tmp/restart.txt',
-  };
+  // The branch matters: on a non-default branch `origin/main` pulls the wrong
+  // code, which is the most common reason a "manual update" looks like a no-op.
+  function deploySnippets(branch) {
+    const ref = String(branch || 'main').trim() || 'main';
+    return {
+      'deploy-manual': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref}`,
+      'deploy-css': 'cd ~/filmwork/backend && npm run build:css',
+      'deploy-restart': 'mkdir -p ~/filmwork/backend/tmp && touch ~/filmwork/backend/tmp/restart.txt',
+      'deploy-full': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref} && cd backend && npm run build:css && mkdir -p tmp && touch tmp/restart.txt`,
+    };
+  }
 
   async function renderDeploy() {
-    window.__guideCodes = { ...(window.__guideCodes || {}), ...DEPLOY_SNIPPETS };
     const root = $('#view-root');
     root.innerHTML = '<section class="view"><div class="skeleton" style="height:260px"></div></section>';
     const status = await api('/api/admin/deploy/status');
+    const snippets = deploySnippets(status.branch);
+    window.__guideCodes = { ...(window.__guideCodes || {}), ...snippets };
     const upstream = status.upstream;
     const lastRun = status.lastResult;
     const changedFiles = (lastRun?.files || []);
@@ -2317,6 +2332,10 @@
       <div class="page-head"><div><h1>به‌روزرسانی از گیت‌هاب</h1><p>هر تغییری که در گیت‌هاب می‌دهید، از همین صفحه روی هاست اعمال می‌شود؛ لازم نیست فایل‌ها را با File Manager عوض کنید</p></div></div>
       <div class="callout callout--warn">${ICONS.warn}<span>وضعیت کد و ربات فقط مربوط به پردازشی است که به این صفحه پاسخ داده است؛ پردازش‌های مستقل قدیمی را جداگانه متوقف کنید. این ابزار فقط فایل‌ها را کپی می‌کند و migrationهای پایگاه داده را اجرا نمی‌کند. پیش از اعمال نسخه‌های نیازمند migration از دیتابیس پشتیبان بگیرید و دستورهای راهنما را اجرا کنید. <button class="button button--ghost button--xs" type="button" data-diagnostics>بررسی ساختار دیتابیس</button></span></div>
       ${status.configured ? '' : `<div class="callout callout--warn">${ICONS.warn}<span>برای فعال شدن این صفحه، در <code>.env</code> مقدار <code>GITHUB_REPO=Atliner/filmwork</code> را بگذارید (برای ریپوی خصوصی <code>GITHUB_TOKEN</code> هم لازم است) و سرویس Node را یک‌بار ری‌استارت کنید.</span></div>`}
+      ${status.upstreamError ? `<div class="callout callout--danger">${ICONS.warn}<span><b>سرور همین حالا نمی‌تواند به گیت‌هاب وصل شود،</b> پس دکمه‌های پایین کار نمی‌کنند (فایلی هم نوشته نمی‌شود).<br>پیام سرور: ${esc(status.upstreamError)}<br>
+        <b>سریع‌ترین راه:</b> در cPanel → <b>Terminal</b> این یک فرمان را بزنید؛ کد، استایل و ری‌استارت را با هم انجام می‌دهد:
+        ${CODE(snippets['deploy-full'], 'deploy-full')}
+        <span class="muted" style="font-size:11.5px">اگر Terminal ندارید: در «Git Version Control» همین شاخه را Pull کنید و بعد سرویس Node را از «Setup Node.js App» ری‌استارت کنید.</span></span></div>` : ''}
       <div class="deploy-grid">
         <article class="panel"><div class="panel__head"><div><h2>وضعیت</h2><p>مخزن و شاخه‌ای که روی هاست اعمال می‌شود</p></div></div>
           <div class="panel__body deploy-meta">
@@ -2346,11 +2365,11 @@
         <summary>${ICONS.warn} به‌روزرسانی دستی (وقتی سرور به گیت‌هاب دسترسی ندارد)</summary>
         <div style="padding:10px 0 2px">
           <p style="margin:0 0 8px;font-size:12px;line-height:1.95">اگر دکمه بالا خطای دسترسی داد، در cPanel → <b>Terminal</b> (یا SSH) این سه خط را بزنید؛ فقط کد برنامه را به‌روز می‌کند و به <code>.env</code>، <code>node_modules</code> یا <code>uploads</code> دست نمی‌زند:</p>
-          ${CODE('cd ~/filmwork && git fetch origin && git reset --hard origin/main', 'deploy-manual')}
+          ${CODE(snippets['deploy-manual'], 'deploy-manual')}
           <p style="margin:8px 0;font-size:12px;line-height:1.95">اگر فقط استایل‌ها (CSS) تغییر کرده‌اند:</p>
-          ${CODE('cd ~/filmwork/backend && npm run build:css', 'deploy-css')}
+          ${CODE(snippets['deploy-css'], 'deploy-css')}
           <p style="margin:8px 0 0;font-size:12px;line-height:1.95">برای فعال شدن کد جدید، سرویس Node را از «Setup Node.js App» ری‌استارت کنید، یا در SSH:</p>
-          ${CODE('mkdir -p ~/filmwork/backend/tmp && touch ~/filmwork/backend/tmp/restart.txt', 'deploy-restart')}
+          ${CODE(snippets['deploy-restart'], 'deploy-restart')}
         </div>
       </details>
       <div class="callout">${ICONS.info}<span>پس از اعمال، درخواست ری‌استارت Passenger ثبت می‌شود. تطابق کد این پردازش و عملکرد ربات‌ها را بررسی کنید؛ پردازش‌های مستقل و مدیرهای سرویس دیگر جداگانه ری‌استارت می‌شوند.</span></div>
@@ -2370,10 +2389,17 @@
           <span class="muted" dir="ltr">${esc(result.sha.slice(0, 7))}</span>
           ${files.length ? `<div class="deploy-files">${files.slice(0, 80).map((file) => `<span class="deploy-file deploy-file--${file.status}"><i dir="ltr">${esc(file.path)}</i><b>${file.status === 'added' ? 'جدید' : 'به‌روز'}</b></span>`).join('')}</div>` : '<p class="muted" style="font-size:12px">همه فایل‌ها از قبل به‌روز بودند.</p>'}
           ${result.cssNeedsBuild ? '<p class="muted" style="font-size:12px">استایل‌ها تغییر کرده‌اند: روی هاست <code>cd backend &amp;&amp; npm run build:css</code> را اجرا کنید (یا <code>frontend/styles.css</code> را هم از گیت‌هاب بگیرید).</p>' : ''}
-          ${result.restartRequested && !dryRun ? '<p class="muted" style="font-size:12px">درخواست راه‌اندازی مجدد Passenger ثبت شد. پس از چند لحظه صفحه را تازه و وضعیت ربات‌ها را بررسی کنید؛ پردازش‌های جداگانه باید مستقل متوقف شوند.</p>' : ''}
+          ${result.npmInstallNeeded && !dryRun ? `<div class="callout callout--warn" style="margin-top:10px">${ICONS.warn}<span>وابستگی‌های Node تغییر کرده‌اند. پیش از ری‌استارت، روی هاست <code>cd ~/filmwork/backend &amp;&amp; npm ci --omit=dev</code> را اجرا کنید، وگرنه سرویس با خطای «ماژول پیدا نشد» بالا نمی‌آید.</span></div>` : ''}
+          ${result.restartRequested && !dryRun ? '<p class="muted" style="font-size:12px">فایل‌ها نوشته شدند. ری‌استارت Passenger بعد از کامل‌شدن همین پاسخ ثبت می‌شود تا صفحه با خطای ۵۰۲ قطع نشود؛ چند ثانیه صبر کنید و صفحه را تازه کنید. پردازش‌های مستقل و ربات‌ها را جداگانه بررسی کنید.</p>' : ''}
+          ${!result.restartRequested && !dryRun && files.length ? '<p class="muted" style="font-size:12px">یک ری‌استارت دیگر از قبل در صف بود؛ همان کافی است.</p>' : ''}
         </div>`;
       } catch (error) {
-        box.innerHTML = `<p style="color:#fca5a5;font-size:12px;margin-top:12px">${esc(error.message)}</p>`;
+        const offline = ['GITHUB_UNREACHABLE', 'GITHUB_TIMEOUT', 'GITHUB_TLS', 'GITHUB_UNAVAILABLE', 'GITHUB_BRANCH_NOT_FOUND'].includes(error.code)
+          || [502, 503, 504].includes(error.status);
+        // A blocked/TLS-broken GitHub is not a dead end: the same code is one
+        // terminal command away, so hand the operator that command.
+        box.innerHTML = `<div class="callout callout--danger" style="margin-top:12px">${ICONS.warn}<span>${esc(error.message)}</span></div>
+          ${offline ? `<p class="muted" style="font-size:12px;margin:10px 0 6px;line-height:1.9">روی هاست این یک فرمان را بزنید (کد، استایل و ری‌استارت با هم):</p>${CODE(snippets['deploy-full'], 'deploy-full')}` : ''}`;
       }
     };
     $('[data-deploy-preview]', root)?.addEventListener('click', () => run(true));

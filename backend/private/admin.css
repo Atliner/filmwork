@@ -520,6 +520,10 @@ table.data .muted { color: var(--muted); font-size: 10.5px; }
 .code-block .copy:hover { background: rgba(255, 255, 255, .16); color: #fff; }
 .callout { display: flex; gap: 10px; padding: 11px 13px; border-radius: 13px; font-size: 11.5px; border: 1px solid rgba(168, 85, 247, .25); background: rgba(168, 85, 247, .09); color: #e9d5ff; }
 .callout--warn { border-color: rgba(255, 176, 32, .28); background: rgba(255, 176, 32, .09); color: #fde68a; }
+.callout--danger { border-color: rgba(248, 113, 113, .32); background: rgba(248, 113, 113, .10); color: #fecaca; }
+.callout--success { border-color: rgba(52, 211, 153, .30); background: rgba(52, 211, 153, .09); color: #a7f3d0; }
+/* A pasted command inside a callout sits under the icon, full width. */
+.callout > span > .code-block { margin-top: 8px; }
 .callout svg { width: 16px; height: 16px; flex: none; margin-top: 2px; }
 
 /* ---------------------------------------------------------------- toast */

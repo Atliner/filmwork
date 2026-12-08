@@ -6,6 +6,7 @@ const os = require('os');
 const fsp = fs.promises;
 const { spawn } = require('child_process');
 const crypto = require('crypto');
+const https = require('https');
 const botRuntimeFiles = ['server.js', 'bots/authBot.js', 'bots/adminBot.js', 'bots/downloadBot.js', 'lib/botPolling.js', 'lib/botLeader.js', 'lib/botBranding.js', 'lib/telegram.js', 'services/siteSettings.js', 'services/mediaDelivery.js'];
 function botSourceFingerprint() {
   const hash = crypto.createHash('sha256');
@@ -35,7 +36,7 @@ const multer = require('multer');
 const { pool, query, withTransaction, healthCheck, closePool } = require('./config/db');
 const { BotLeader } = require('./lib/botLeader');
 const { telegramBotUrl } = require('./lib/telegram');
-const { requestPassengerRestart } = require('./lib/deployRestart');
+const { requestPassengerRestart, deployRestartAfterResponse } = require('./lib/deployRestart');
 const { AppError, assert, asyncRoute } = require('./lib/errors');
 const { parseCatalogFilters, catalogFacets } = require('./lib/catalogFilters');
 const { createAliasIndex, expandAliases, displayCredits } = require('./lib/peopleAliases');
@@ -1795,17 +1796,118 @@ function deployBranch() {
   return String(process.env.GITHUB_BRANCH || 'main').trim();
 }
 
+// Share/cPanel hosts fail this call for three different reasons that all used to
+// surface as a bare "fetch failed": no outbound access, blocked DNS, and — most
+// often — a TLS handshake rejected by an outdated CA bundle
+// (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`). The last is not a network block at all:
+// `curl` and `git` succeed on the same host while Node's fetch does not. Talking
+// to GitHub over `node:https` lets the real reason reach the operator, and an
+// opt-in relaxed mode covers hosts whose CA store is beyond updating.
+const DEPLOY_HOSTS = new Set(['api.github.com', 'codeload.github.com']);
+
+function deployTimeoutMs() {
+  const value = Number(process.env.DEPLOY_TIMEOUT_MS || 15000);
+  return Number.isFinite(value) && value >= 2000 ? Math.min(value, 120000) : 15000;
+}
+
+function deployTlsMode() {
+  const mode = String(process.env.DEPLOY_TLS || 'strict').trim().toLowerCase();
+  return ['strict', 'relaxed'].includes(mode) ? mode : 'strict';
+}
+
+function deployTlsHint(error) {
+  const code = String(error?.code || error?.message || '');
+  if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|ERR_TLS/i.test(code)) {
+    return 'گواهی TLS رد شد (bundle قدیمی CA روی هاست) — این خطای شبکه نیست. راه‌حل: در .env مقدار DEPLOY_TLS=relaxed را بگذارید و سرویس Node را ری‌استارت کنید، یا CA هاست را به‌روز کنید.';
+  }
+  if (/ENOTFOUND|EAI_AGAIN|ESERVFAIL/i.test(code)) {
+    return 'نام دامنه resolve نشد (DNS هاست). اگر هاست خروج آزاد ندارد، از «به‌روزرسانی دستی» استفاده کنید.';
+  }
+  if (/ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ECONNRESET/i.test(code)) {
+    return 'اتصال خروجی به گیت‌هاب بسته است (فایروال هاست). از «به‌روزرسانی دستی» یا git pull استفاده کنید.';
+  }
+  if (/ETIMEDOUT|ESOCKETTIMEDOUT/i.test(code)) {
+    return 'زمان اتصال به پایان رسید؛ یا شبکه هاست کند است یا خروج مسدود شده.';
+  }
+  return 'اگر هاست خروج آزاد ندارد، از «به‌روزرسانی دستی» پایین صفحه یا فرمان git pull استفاده کنید.';
+}
+
+function githubNetworkError(error) {
+  const code = String(error?.code || '');
+  if (code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT') {
+    return new AppError(504, 'GITHUB_TIMEOUT', `اتصال به گیت‌هاب بیش از ${Math.round(deployTimeoutMs() / 1000)} ثانیه طول کشید. ${deployTlsHint(error)}`);
+  }
+  const tls = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|ERR_TLS/i.test(code);
+  const detail = error?.code || error?.message || 'نامشخص';
+  return new AppError(502, tls ? 'GITHUB_TLS' : 'GITHUB_UNREACHABLE', `دسترسی سرور به گیت‌هاب برقرار نشد (${detail}). ${deployTlsHint(error)}`);
+}
+
+/**
+ * Minimal HTTPS GET mirroring the fetch response shape used below (`ok`,
+ * `status`, `json()`, `arrayBuffer()`), but reporting the underlying
+ * socket/TLS error instead of a generic "fetch failed".
+ */
+function githubRequest(url, { headers = {}, redirects = 3 } = {}) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      reject(new AppError(500, 'GITHUB_BAD_URL', 'آدرس گیت‌هاب نامعتبر است.'));
+      return;
+    }
+    // Guard rail: this helper only ever talks to GitHub, never to an arbitrary
+    // URL supplied by a request body.
+    if (!DEPLOY_HOSTS.has(parsed.hostname)) {
+      reject(new AppError(500, 'GITHUB_BAD_HOST', 'فقط api.github.com و codeload.github.com مجاز هستند.'));
+      return;
+    }
+    const request = https.request({
+      hostname: parsed.hostname,
+      path: `${parsed.pathname}${parsed.search}`,
+      method: 'GET',
+      headers,
+      timeout: deployTimeoutMs(),
+      // Relaxed mode exists only for hosts whose CA store cannot verify GitHub;
+      // it is opt-in via DEPLOY_TLS=relaxed and scoped to these two hosts.
+      ...(deployTlsMode() === 'relaxed' ? { rejectUnauthorized: false } : {}),
+    }, (response) => {
+      const status = response.statusCode || 0;
+      if (status >= 300 && status < 400 && response.headers.location && redirects > 0) {
+        response.resume();
+        githubRequest(new URL(response.headers.location, url).toString(), { headers, redirects: redirects - 1 }).then(resolve, reject);
+        return;
+      }
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('error', (error) => reject(githubNetworkError(error)));
+      response.on('end', () => {
+        const body = Buffer.concat(chunks);
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          headers: response.headers,
+          arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+          text: async () => body.toString('utf8'),
+          json: async () => JSON.parse(body.toString('utf8')),
+        });
+      });
+    });
+    request.on('timeout', () => request.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
+    request.on('error', (error) => reject(githubNetworkError(error)));
+    request.end();
+  });
+}
+
 async function githubFetch(pathname) {
   const headers = {
     'User-Agent': 'filmwork-deploy',
     Accept: 'application/vnd.github+json',
   };
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  let response;
-  try {
-    response = await fetch(`https://api.github.com${pathname}`, { headers });
-  } catch (error) {
-    throw new AppError(502, 'GITHUB_UNREACHABLE', `دسترسی سرور به گیت‌هاب برقرار نشد (${error.message}). اگر host اجازه خروج نمی‌دهد، از «به‌روزرسانی دستی» پایین صفحه استفاده کنید.`);
+  const response = await githubRequest(`https://api.github.com${pathname}`, { headers });
+  if (response.status === 404) {
+    throw new AppError(502, 'GITHUB_BRANCH_NOT_FOUND', `شاخه یا مخزن پیدا نشد (${pathname}). مقدار GITHUB_REPO و شاخه را در .env بررسی کنید.`);
   }
   if (!response.ok) {
     throw new AppError(502, 'GITHUB_UNAVAILABLE', `ارتباط با گیت‌هاب ناموفق بود (${response.status}).`);
@@ -1855,16 +1957,17 @@ app.post('/api/admin/deploy/github', requireAdmin, requireAdminCsrf, asyncRoute(
   const appRoot = path.resolve(__dirname, '..');
   const branchInfo = await (await githubFetch(`/repos/${repo}/branches/${encodeURIComponent(branch)}`)).json();
   const sha = branchInfo.commit.sha;
-  let archive;
-  try {
-    archive = await fetch(`https://codeload.github.com/${repo}/tar.gz/${sha}`, {
-      headers: process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {},
-    });
-  } catch (error) {
-    throw fail(`دریافت آرشیو از گیت‌هاب ممکن نشد (${error.message}).`);
-  }
+  const archive = await githubRequest(
+    `https://codeload.github.com/${repo}/tar.gz/${sha}`,
+    { headers: process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {} },
+  );
   if (!archive.ok) throw fail(`دریافت آرشیو ناموفق بود (${archive.status}).`, 'GITHUB_UNAVAILABLE');
-  const tarball = Buffer.from(await archive.arrayBuffer());
+  let tarball;
+  try {
+    tarball = Buffer.from(await archive.arrayBuffer());
+  } catch (error) {
+    throw fail(`آرشیو ناقص دریافت شد (${error.message}).`);
+  }
   const staging = await fsp.mkdtemp(path.join(os.tmpdir(), 'filmwork-deploy-'));
   const written = [];
   const skipped = [];
@@ -1903,17 +2006,20 @@ app.post('/api/admin/deploy/github', requireAdmin, requireAdminCsrf, asyncRoute(
       }
     };
     await walk('');
-    // Keep the prebuilt CSS in step with the Tailwind sources when they changed.
-    const cssChanged = written.some((file) => file.path === 'frontend/tailwind.css' || file.path === 'backend/tailwind.config.js');
-    // Passenger observes this marker on the next request. It cannot restart a
-    // separately launched process or replace a systemd/PM2 restart policy.
+    deployState.lastRunAt = new Date().toISOString();
+    // `files` is the list the panel renders after a reload, so keep the same shape
+    // the POST returns (a number here left the "last applied changes" card empty).
+    deployState.lastResult = { sha, branch, dryRun, files: written };
+
+    // The new code is on disk, but this process is still running the old modules.
+    // Writing `tmp/restart.txt` makes Passenger recycle the app on its next
+    // request — including *this* one if written now, which is exactly how a
+    // successful deploy produced a bare platform 502 and hid the update. The
+    // marker is therefore deferred until this response has been flushed.
     let restartRequested = false;
     if (!dryRun) {
-      await requestPassengerRestart(__dirname);
-      restartRequested = true;
+      restartRequested = deployRestartAfterResponse(res, __dirname);
     }
-    deployState.lastRunAt = new Date().toISOString();
-    deployState.lastResult = { sha, branch, dryRun, files: written.length, cssNeedsBuild: cssChanged };
     res.json({
       deployed: !dryRun,
       sha,
@@ -1921,9 +2027,15 @@ app.post('/api/admin/deploy/github', requireAdmin, requireAdminCsrf, asyncRoute(
       commit: branchInfo.commit.commit.message,
       files: written,
       skipped: skipped.slice(0, 50),
-      cssNeedsBuild: cssChanged,
+      // The repository ships the built stylesheet, so rebuilding CSS is only a
+      // fallback for checkouts that ignore the compiled file.
+      cssNeedsBuild: written.some((file) => file.path === 'frontend/tailwind.css'),
+      // A dependency change applied without `npm install` starts a process that
+      // crashes on the next require(), which looks like the deploy broke the site.
+      npmInstallNeeded: written.some((file) => file.path === 'backend/package.json' || file.path === 'backend/package-lock.json'),
       restartRequired: !dryRun,
       restartRequested,
+      restartAfterResponse: restartRequested,
     });
   } finally {
     await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
