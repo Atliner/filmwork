@@ -91,7 +91,10 @@ test('GitHub calls carry a timeout so a blocked host cannot hang the page', () =
   assert.match(server, /GITHUB_TIMEOUT/);
   // Both the API probe and the archive download go through it.
   assert.match(server, /const response = await githubRequest\(`https:\/\/api\.github\.com/);
-  assert.match(server, /const archive = await githubRequest\(\s*`https:\/\/codeload\.github\.com/);
+  // Private repos must use the REST tarball endpoint, which redirects to a signed
+  // codeload URL; codeload alone answers 404/403 for them even with a token.
+  assert.match(server, /const archive = await githubRequest\(\s*`https:\/\/api\.github\.com\/repos\/\$\{repo\}\/tarball\/\$\{sha\}/);
+  assert.match(server, /'User-Agent': 'filmwork-deploy'/);
 });
 
 test('a TLS rejection is reported as TLS, not as an unreachable network', () => {
@@ -146,7 +149,11 @@ test('a private repo without a token is reported as missing auth, not a bad bran
   // GitHub returns 404 (not 401) to an unauthenticated read of a private repo.
   assert.match(server, /GITHUB_NOT_AUTHORIZED/);
   assert.match(server, /const tokenConfigured = Boolean\(process\.env\.GITHUB_TOKEN\)/);
-  assert.match(server, /اگر مخزن خصوصی است/);
+  assert.match(server, /این یعنی توکن تنظیم نشده/);
+  // The message must point at personal settings; that page is where tokens live.
+  assert.match(server, /settings\/personal-access-tokens\/new/);
+  // Deploy keys come up because that is what the operator finds first.
+  assert.match(server, /Deploy key/);
 });
 
 test('a missing audio migration degrades the listing instead of breaking it', () => {

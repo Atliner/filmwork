@@ -287,13 +287,28 @@ node --check server.js
 
 ### راه ۱ — دکمه داخل کنسول مالک (پیشنهادی)
 
-1. در `.env` روی هاست این خط را اضافه کنید (اگر ریپو خصوصی است `GITHUB_TOKEN` هم لازم است):
+1. در `.env` روی هاست این خط‌ها را اضافه کنید:
    ```env
    GITHUB_REPO=Atliner/filmwork
    GITHUB_BRANCH=main
+   GITHUB_TOKEN=github_pat_...   # فقط برای مخزن خصوصی
    ```
 2. سرویس Node را ری‌استارت کنید.
 3. کنسول مالک → منوی **به‌روزرسانی از گیت‌هاب** → اول «پیش‌نمایش تغییرات» و بعد «اعمال روی هاست».
+
+#### ساخت `GITHUB_TOKEN` (مخزن خصوصی)
+
+ساخت توکن در تنظیمات **حساب شخصی** است، نه تنظیمات مخزن. صفحهٔ Deploy keys / Secrets and variables که در تنظیمات مخزن می‌بینید ربطی به این کار ندارد.
+
+1. روی عکس پروفایل (بالا سمت راست) بزنید → **Settings**.
+2. در ستون کنار، پایین‌ترین گزینه: **Developer settings**.
+3. **Personal access tokens** → **Fine-grained tokens** → **Generate new token**.
+   (میان‌بر: `https://github.com/settings/personal-access-tokens/new`)
+4. **Resource owner** = حساب خودتان؛ **Repository access** = Only select repositories → `Atliner/filmwork`.
+5. **Permissions** → **Repository permissions** → **Contents** = **Read-only**. چیز دیگری لازم نیست.
+6. **Generate token** و همان لحظه کپی کنید (توکن فقط یک‌بار نمایش داده می‌شود).
+
+> **Deploy keys جایگزین این توکن نیست.** آن کلید SSH برای `git` است، ولی این دکمه API گیت‌هاب را با هدر `Authorization: Bearer` صدا می‌زند. برای `git pull` در راه ۲ مفید است، برای دکمهٔ کنسول نه.
 
 این کار فقط سه پوشه `backend/`، `frontend/` و `database/` را از آخرین کامیت شاخه انتخابی می‌گیرد و فایل‌های تغییرکرده را جایگزین می‌کند. `.env`، `node_modules` و `uploads` هرگز دست نمی‌خورند. اگر `frontend/tailwind.css` تغییر کرده باشد، یک‌بار `npm run build:css` لازم است.
 

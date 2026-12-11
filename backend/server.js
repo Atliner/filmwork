@@ -1913,7 +1913,7 @@ async function githubFetch(pathname) {
     // place, so say which of the two it is.
     const tokenConfigured = Boolean(process.env.GITHUB_TOKEN);
     if (!tokenConfigured) {
-      throw new AppError(502, 'GITHUB_NOT_AUTHORIZED', `گیت‌هاب مخزن ${process.env.GITHUB_REPO || ''} را پیدا نکرد. اگر مخزن خصوصی است، در .env مقدار GITHUB_TOKEN را تنظیم کنید (توکن fine-grained با دسترسی فقط‌خواندنی Contents) و سرویس Node را ری‌استارت کنید. اگر مخزن عمومی است، املای GITHUB_REPO و نام شاخه را بررسی کنید.`);
+      throw new AppError(502, 'GITHUB_NOT_AUTHORIZED', `گیت‌هاب مخزن ${process.env.GITHUB_REPO || ''} را پیدا نکرد؛ برای مخزن خصوصی این یعنی توکن تنظیم نشده. در .env مقدار GITHUB_TOKEN را بگذارید و سرویس Node را ری‌استارت کنید. ساخت توکن: github.com/settings/personal-access-tokens/new — تنظیمات حساب شخصی، نه تنظیمات مخزن — با دسترسی Contents: Read-only. Deploy key به‌جای این توکن کار نمی‌کند.`);
     }
     throw new AppError(502, 'GITHUB_BRANCH_NOT_FOUND', `شاخه یا مخزن پیدا نشد (${pathname})؛ توکن تنظیم شده ولی دسترسی به این مخزن ندارد یا نام شاخه اشتباه است. دسترسی Contents توکن و مقدار GITHUB_BRANCH را بررسی کنید.`);
   }
@@ -1965,10 +1965,25 @@ app.post('/api/admin/deploy/github', requireAdmin, requireAdminCsrf, asyncRoute(
   const appRoot = path.resolve(__dirname, '..');
   const branchInfo = await (await githubFetch(`/repos/${repo}/branches/${encodeURIComponent(branch)}`)).json();
   const sha = branchInfo.commit.sha;
+  // For a private repository, codeload.github.com does not honour the
+  // Authorization header and answers 404/403 even with a valid token. The
+  // documented path is the REST tarball endpoint, which returns a 302 to a
+  // short-lived signed codeload URL; githubRequest follows it. Pairing codeload
+  // with a token is the classic "the token is fine but it says 404" trap.
   const archive = await githubRequest(
-    `https://codeload.github.com/${repo}/tar.gz/${sha}`,
-    { headers: process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {} },
+    `https://api.github.com/repos/${repo}/tarball/${sha}`,
+    {
+      headers: {
+        ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+        Accept: 'application/vnd.github+json',
+        // GitHub answers 403 to archive requests that carry no User-Agent.
+        'User-Agent': 'filmwork-deploy',
+      },
+    },
   );
+  if (archive.status === 403 || archive.status === 401) {
+    throw fail('گیت‌هاب دانلود آرشیو را رد کرد. توکن GITHUB_TOKEN منقضی شده یا دسترسی Contents ندارد.', 'GITHUB_NOT_AUTHORIZED');
+  }
   if (!archive.ok) throw fail(`دریافت آرشیو ناموفق بود (${archive.status}).`, 'GITHUB_UNAVAILABLE');
   let tarball;
   try {

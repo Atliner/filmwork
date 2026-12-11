@@ -2331,7 +2331,10 @@
     root.innerHTML = `<section class="view">
       <div class="page-head"><div><h1>به‌روزرسانی از گیت‌هاب</h1><p>هر تغییری که در گیت‌هاب می‌دهید، از همین صفحه روی هاست اعمال می‌شود؛ لازم نیست فایل‌ها را با File Manager عوض کنید</p></div></div>
       <div class="callout callout--warn">${ICONS.warn}<span>وضعیت کد و ربات فقط مربوط به پردازشی است که به این صفحه پاسخ داده است؛ پردازش‌های مستقل قدیمی را جداگانه متوقف کنید. این ابزار فقط فایل‌ها را کپی می‌کند و migrationهای پایگاه داده را اجرا نمی‌کند. پیش از اعمال نسخه‌های نیازمند migration از دیتابیس پشتیبان بگیرید و دستورهای راهنما را اجرا کنید. <button class="button button--ghost button--xs" type="button" data-diagnostics>بررسی ساختار دیتابیس</button></span></div>
-      ${status.configured ? '' : `<div class="callout callout--warn">${ICONS.warn}<span>برای فعال شدن این صفحه، در <code>.env</code> مقدار <code>GITHUB_REPO=Atliner/filmwork</code> را بگذارید (برای ریپوی خصوصی <code>GITHUB_TOKEN</code> هم لازم است) و سرویس Node را یک‌بار ری‌استارت کنید.</span></div>`}
+      ${status.configured ? '' : `<div class="callout callout--warn">${ICONS.warn}<span><b>این صفحه هنوز فعال نیست.</b> در <code>.env</code> مقدار <code>GITHUB_REPO=Atliner/filmwork</code> بگذارید و سرویس Node را ری‌استارت کنید.<br>
+        برای مخزن خصوصی <code>GITHUB_TOKEN</code> هم لازم است؛ ساخت آن در تنظیمات <b>حساب شخصی</b> است نه مخزن:
+        <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" dir="ltr">github.com/settings/personal-access-tokens/new</a>
+        → Contents = Read-only. (Deploy keys برای این دکمه کار نمی‌کند.)</span></div>`}
       ${status.upstreamError ? `<div class="callout callout--danger">${ICONS.warn}<span><b>سرور همین حالا نمی‌تواند به گیت‌هاب وصل شود،</b> پس دکمه‌های پایین کار نمی‌کنند (فایلی هم نوشته نمی‌شود).<br>پیام سرور: ${esc(status.upstreamError)}<br>
         <b>سریع‌ترین راه:</b> در cPanel → <b>Terminal</b> این یک فرمان را بزنید؛ کد، استایل و ری‌استارت را با هم انجام می‌دهد:
         ${CODE(snippets['deploy-full'], 'deploy-full')}
