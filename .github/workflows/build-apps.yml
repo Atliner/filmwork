@@ -93,9 +93,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked
-      - name: Prepare bundled mpv runtime
-        shell: pwsh
-        run: ./apps/desktop/prepare-mpv.ps1
       - name: Build Windows installer
         working-directory: apps/desktop/src-tauri
         run: cargo tauri build --bundles nsis
