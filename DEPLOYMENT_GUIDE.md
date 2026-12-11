@@ -339,6 +339,18 @@ node --check server.js
 
 > دکمه کنسول فقط `backend/`، `frontend/`، `database/` و چند فایل ریشه را همگام می‌کند؛ **`apps/` را نه**. فایل‌های APK/EXE از artifactهای گردش‌کار `build-apps.yml` می‌آیند.
 
+### راه بدون گیت (وقتی `git fetch` احراز هویت نمی‌شود)
+
+اگر شاخه خصوصی است یا `git` روی هاست کار نمی‌کند، این تک‌خطی کد شاخه را مستقیم از گیت‌هاب می‌گیرد و در همان پوشه باز می‌کند. مخزن الان عمومی است، پس توکن لازم نیست:
+
+```bash
+cd ~/filmwork && curl -fsSL https://codeload.github.com/Atliner/filmwork/tar.gz/refs/heads/arena/dcc32b92-filmwork | tar -xz --strip-components=1 --exclude='backend/.env*' --exclude='backend/uploads/*' -C . && mkdir -p backend/tmp && touch backend/tmp/restart.txt
+```
+
+`--exclude` تضمین می‌کند `.env` و `uploads` دست نخورند.
+
+> **این جایگزین `git pull` نیست، یک راه نجات است.** هر بار کل کد را روی فایل‌های موجود بازنویسی می‌کند و تاریخچه‌ای نگه نمی‌دارد. اگر بعداً خواستید `git pull` هم داشته باشید، یک‌بار پوشه را به مخزن تبدیل کنید (بخش بعد).
+
 ### اگر پوشهٔ هاست مخزن گیت نیست (خطای `not a git repository`)
 
 اگر فایل‌ها را با File Manager آپلود کرده‌اید یا cPanel آن‌ها را کپی کرده، پوشهٔ `~/filmwork` فایل دارد ولی `.git` ندارد؛ در این حالت **هیچ** فرمان `git` کار نمی‌کند. یک‌بار پوشه را به مخزن تبدیل کنید (فایل‌های فعلی مثل `.env` و `uploads` حفظ می‌شوند).
