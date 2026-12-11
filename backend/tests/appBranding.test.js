@@ -18,7 +18,7 @@ test('Vizosten browser and PWA branding reference shipped assets', () => {
   assert.doesNotMatch(header, /<img\b/);
   assert.doesNotMatch(html, /سینمای شخصی شما/);
   const worker = read('frontend/sw.js');
-  for (const asset of ['/styles.css?v=25', '/app.js?v=28', '/boot.js?v=1']) {
+  for (const asset of ['/styles.css?v=28', '/app.js?v=30', '/boot.js?v=4']) {
     assert.ok(html.includes(asset));
     assert.ok(worker.includes(asset));
   }
@@ -31,12 +31,47 @@ test('Vizosten browser and PWA branding reference shipped assets', () => {
   assert.match(read('frontend/app.js'), /document\.title = 'Vizosten \| ویزوستن'/);
 });
 
-test('native Android consumes insets after applying them to its content', () => {
+test('native Android draws edge to edge under the system bars, like Telegram', () => {
   const activity = read('apps/android/app/src/main/java/com/filmwork/app/MainActivity.java');
-  assert.match(activity, /content\.setPadding\(left, top, right, bottom\)/);
-  assert.match(activity, /return WindowInsets\.CONSUMED/);
-  assert.match(activity, /consumeDisplayCutout\(\)/);
+  // Padding the WebView out of the status/navigation bars left two flat black
+  // strips: the page never reached the edge and CSS never saw a safe-area inset.
+  // The bars must now be overlapped, with the insets handed to CSS instead.
+  assert.match(activity, /content\.setPadding\(left, 0, right, keyboard\)/);
+  assert.doesNotMatch(activity, /return WindowInsets\.CONSUMED/, 'consuming the insets hides them from env(safe-area-inset-*)');
+  assert.doesNotMatch(activity, /consumeSystemWindowInsets\(\)/);
+  assert.match(activity, /return insets; \/\/ never consume/);
+  // The keyboard is the only thing allowed to shrink the layout.
+  assert.match(activity, /getInsets\(WindowInsets\.Type\.ime\(\)\)\.bottom - bottom/);
   assert.match(activity, /MAX_SPLASH_MS = 3500/);
+  // No debug chip floats over the artwork any more.
+  assert.doesNotMatch(activity, /diagnostics\.setText\("عیب‌یابی"\)/);
+  assert.match(activity, /"diagnostics"\.equals\(action\)/);
+});
+
+test('an instrumented test pins edge-to-edge on a real WebView', () => {
+  // The unit test above only reads the source. This one runs on the Android
+  // emulator in CI and fails if the WebView is padded or the insets are eaten.
+  const test = read('apps/android/app/src/androidTest/java/com/filmwork/app/NativeEdgeToEdgeTest.java');
+  assert.match(test, /size\[1\] == size\[5\]/, 'the WebView must span the full window height');
+  assert.match(test, /WebView must start at y=0/);
+  assert.match(test, /status bar inset must survive for CSS safe-area/);
+});
+
+test('the top bar and the dock reach the screen edges', () => {
+  const css = read('frontend/tailwind.css');
+  // The status-bar share belongs to the header pane, not to a gap above it.
+  assert.match(css, /\.site-header \{ position:sticky;top:0;z-index:40;height:calc\(72px \+ var\(--safe-top\)\);/);
+  assert.match(css, /padding-top:var\(--safe-top\);/);
+  // Telegram's bar gets denser once content slides under it.
+  assert.match(css, /\.site-header\.is-solid \{/);
+  assert.match(read('frontend/app.js'), /header\.classList\.toggle\('is-solid', y > 24\)/);
+  // The dock sits on the gesture bar instead of floating above a black band.
+  assert.match(css, /\.floating-dock \{[^}]*bottom:0;/);
+  assert.match(css, /\.floating-dock \{[^}]*padding:6px 12px calc\(6px \+ var\(--safe-bottom\)\);/);
+  // Body must not double the header's inset.
+  assert.match(css, /padding-top: 0;\n    padding-left: env\(safe-area-inset-left, 0px\)/);
+  // Content clearance for the dock moved to <main> so heroes can stay full-bleed.
+  assert.match(css, /main \{ padding-bottom: calc\(96px \+ var\(--safe-bottom\)\); \}/);
 });
 
 test('Windows release does not open a console and retains native window controls', () => {
@@ -81,19 +116,19 @@ test('health reports which build is running', () => {
   // the booted build id and the asset versions the running process serves.
   const server = read('backend/server.js');
   assert.match(server, /build:\s*\{\s*id: BUILD_ID/);
-  assert.match(server, /assetVersions: \{ styles: 25, app: 28, boot: 1 \}/);
+  assert.match(server, /assetVersions: \{ styles: 28, app: 30, boot: 4 \}/);
   // The ids must match what index.html actually asks for, or the marker lies.
   const html = read('frontend/index.html');
-  assert.match(html, /\/styles\.css\?v=25/);
-  assert.match(html, /\/app\.js\?v=28/);
-  assert.match(html, /\/boot\.js\?v=1/);
+  assert.match(html, /\/styles\.css\?v=28/);
+  assert.match(html, /\/app\.js\?v=30/);
+  assert.match(html, /\/boot\.js\?v=4/);
 });
 
 test('the splash is dismissed from a file, not an inline block', () => {
   const html = read('frontend/index.html');
   const boot = read('frontend/boot.js');
   // boot.js must load BEFORE app.js: app.js calls window.__vizostenSplashDone.
-  assert.match(html, /<script src="\/boot\.js\?v=1" defer><\/script>\s*<script src="\/campaign-date\.js/);
+  assert.match(html, /<script src="\/boot\.js\?v=4" defer><\/script>\s*<script src="\/campaign-date\.js/);
   // It is the only thing that can remove the splash, so it must do so on a timer
   // even when the SPA never boots.
   assert.match(boot, /splash\.remove\(\)/);

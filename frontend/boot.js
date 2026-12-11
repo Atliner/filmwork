@@ -67,6 +67,25 @@
     box.querySelector('#boot-retry').addEventListener('click', function () { window.location.reload(); });
   }, 14000);
 
+  // The Android shell used to draw a floating "عیب‌یابی" chip on top of the
+  // artwork. It now lives here: a long-press on the brand opens the same report.
+  // Harmless in a browser, where VizostenNative does not exist.
+  document.addEventListener('DOMContentLoaded', function () {
+    var brand = document.querySelector('.header-brand-center');
+    if (!brand) return;
+    var timer = null;
+    var start = function () {
+      timer = setTimeout(function () {
+        try { window.VizostenNative?.postMessage(JSON.stringify({ action: 'diagnostics' })); } catch (error) { /* web only */ }
+      }, 700);
+    };
+    var stop = function () { if (timer) { clearTimeout(timer); timer = null; } };
+    brand.addEventListener('pointerdown', start);
+    brand.addEventListener('pointerup', stop);
+    brand.addEventListener('pointercancel', stop);
+    brand.addEventListener('pointerleave', stop);
+  });
+
   // Offline shell. Registration is best-effort: a private window or a browser
   // without service workers must not break the boot sequence.
   if ('serviceWorker' in navigator) {

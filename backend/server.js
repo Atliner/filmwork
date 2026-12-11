@@ -432,7 +432,7 @@ function safePublicUrl(value) {
 
 // Identify the running code. Bumped with the frontend asset versions so an operator
 // can tell "the deploy did nothing" from "the browser is showing a cached copy".
-const BUILD_ID = process.env.BUILD_ID || '2026-12-06-csp-splash-fix';
+const BUILD_ID = process.env.BUILD_ID || '2026-12-06-telegram-bars';
 const bootedAt = new Date();
 
 app.get('/api/health', asyncRoute(async (_req, res) => {
@@ -467,7 +467,7 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
     build: {
       id: BUILD_ID,
       bootedAt: bootedAt.toISOString(),
-      assetVersions: { styles: 25, app: 28, boot: 1 },
+      assetVersions: { styles: 28, app: 30, boot: 4 },
     },
     database,
     bots,

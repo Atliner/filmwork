@@ -70,6 +70,15 @@ public final class MainActivity extends Activity {
     root.setBackgroundColor(Color.rgb(8, 8, 13));
     FrameLayout content = new FrameLayout(this);
     root.addView(content, new FrameLayout.LayoutParams(-1, -1));
+    // Telegram-style bars: the page runs edge to edge *under* the status and
+    // navigation bars, and the site's own glass header/dock paint behind them.
+    //
+    // Padding the WebView out of the system bars (what this did before) painted
+    // two flat #08080d strips above and below the site — the simple black bands
+    // in the screenshot — because nothing but the window background was there.
+    // The insets are handed to CSS instead: env(safe-area-inset-*) is only
+    // non-zero in a WebView when the viewport is `cover` AND the view keeps its
+    // insets, so they are deliberately NOT consumed here.
     root.setOnApplyWindowInsetsListener((view, insets) -> {
       int left, top, right, bottom;
       if (Build.VERSION.SDK_INT >= 30) {
@@ -85,23 +94,30 @@ public final class MainActivity extends Activity {
           bottom = Math.max(bottom, insets.getDisplayCutout().getSafeInsetBottom());
         }
       }
-      content.setPadding(left, top, right, bottom);
-      // The WebView is already inset above. Do not send the same system bars and
-      // cutout to it again: CSS safe-area-inset-bottom would otherwise add a
-      // second navigation-bar gap to fixed elements such as the dock.
-      if (Build.VERSION.SDK_INT >= 30) return WindowInsets.CONSUMED;
-      WindowInsets consumed = insets.consumeSystemWindowInsets();
-      return Build.VERSION.SDK_INT >= 28 ? consumed.consumeDisplayCutout() : consumed;
+      // Bars stay overlapped so the glass header and floating dock sit behind
+      // them, exactly like Telegram. Only the keyboard moves the content: it gets
+      // the bottom inset, the system bars get nothing (CSS owns those).
+      int keyboard = 0;
+      if (Build.VERSION.SDK_INT >= 30) {
+        keyboard = Math.max(0, insets.getInsets(WindowInsets.Type.ime()).bottom - bottom);
+      }
+      content.setPadding(left, 0, right, keyboard);
+      return insets; // never consume: CSS reads the safe-area values itself
     });
 
     appHost = Uri.parse(BuildConfig.APP_URL).getHost();
     webView = new WebView(this);
     webView.setBackgroundColor(Color.rgb(8, 8, 13));
-    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.12");
+    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.14");
     webView.getSettings().setJavaScriptEnabled(true);
     webView.getSettings().setDomStorageEnabled(true);
     webView.getSettings().setAllowFileAccess(false);
     webView.getSettings().setAllowContentAccess(false);
+    // The site is a PWA shell; the WebView cache speeds up a cold start, but a
+    // stale HTML/CSS pair is exactly how a fixed layout looks unfixed. The server
+    // sends Cache-Control: no-store for index.html and versioned query strings for
+    // the assets, so the normal cache policy is safe here.
+    webView.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_DEFAULT);
     webView.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
     if (Build.VERSION.SDK_INT >= 26) webView.getSettings().setSafeBrowsingEnabled(true);
     PlayerDiagnostics.mark(this, "WEBVIEW_READY");
@@ -123,15 +139,9 @@ public final class MainActivity extends Activity {
       }
     });
     content.addView(webView, new FrameLayout.LayoutParams(-1, -1));
-    TextView diagnostics = new TextView(this);
-    diagnostics.setText("عیب‌یابی"); diagnostics.setTextSize(11); diagnostics.setTextColor(Color.WHITE);
-    diagnostics.setPadding(12, 8, 12, 8); diagnostics.setBackgroundColor(0xcc27272a);
-    diagnostics.setContentDescription("باز کردن گزارش عیب‌یابی پلیر");
-    diagnostics.setOnClickListener(v -> PlayerDiagnostics.show(this, false));
-    FrameLayout.LayoutParams diagParams = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.LEFT);
-    diagParams.leftMargin = (int) (8 * getResources().getDisplayMetrics().density);
-    diagParams.bottomMargin = (int) (82 * getResources().getDisplayMetrics().density);
-    content.addView(diagnostics, diagParams);
+    // The diagnostics chip used to float over the page, permanently on top of a
+    // poster. A Telegram-like app has no debug chrome on screen: the report moved
+    // to a long-press on the header brand, which the page reports to us.
     splash = createSplash();
     content.addView(splash, new FrameLayout.LayoutParams(-1, -1));
     setContentView(root);
@@ -168,6 +178,13 @@ public final class MainActivity extends Activity {
               info.put("abi", AppUpdater.currentAbi());
               info.put("canInstall", updater.canInstall());
               reply.postMessage(info.toString());
+              return;
+            }
+            if ("diagnostics".equals(action)) {
+              // No debug chip floats over the artwork any more; the brand in the
+              // header reports a long-press instead, like a Telegram easter egg.
+              handler.post(() -> { if (!isFinishing()) PlayerDiagnostics.show(MainActivity.this, false); });
+              reply.postMessage("ok");
               return;
             }
             if ("installUpdate".equals(action)) {

@@ -2388,6 +2388,13 @@
       if (atTop) header.classList.remove('is-hidden');
       else if (delta > 0) header.classList.add('is-hidden');
       else header.classList.remove('is-hidden');
+      // Telegram's bar gets denser once content scrolls under it. Without this the
+      // un-scrolled gradient is nearly transparent over a bright poster and the
+      // white title becomes unreadable.
+      header.classList.toggle('is-solid', y > 24);
+      // The veil only matters when the bar is gone; tying it to scroll depth
+      // keeps the status bar readable over artwork either way.
+      document.body.classList.toggle('is-scrolled', y > 24);
       last = y;
     };
     window.addEventListener('scroll', () => {

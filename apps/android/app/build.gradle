@@ -41,8 +41,8 @@ android {
         targetSdk 35
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         testProguardFiles 'test-proguard-rules.pro'
-        versionCode 14
-        versionName '1.13.0'
+        versionCode 15
+        versionName '1.14.0'
         buildConfigField 'String', 'APP_URL', '"' + appUrl.replace('\\', '\\\\').replace('"', '\\"') + '"'
     }
     // Each standalone APK carries just one CPU architecture. Never offer the
