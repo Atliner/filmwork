@@ -52,9 +52,15 @@ test('an instrumented test pins edge-to-edge on a real WebView', () => {
   // The unit test above only reads the source. This one runs on the Android
   // emulator in CI and fails if the WebView is padded or the insets are eaten.
   const test = read('apps/android/app/src/androidTest/java/com/filmwork/app/NativeEdgeToEdgeTest.java');
-  assert.match(test, /size\[1\] == size\[5\]/, 'the WebView must span the full window height');
+  assert.match(test, /size\[1\] == size\[5\]/, 'the WebView must span its container height');
   assert.match(test, /WebView must start at y=0/);
   assert.match(test, /status bar inset must survive for CSS safe-area/);
+  // ActivityScenario exposes the activity only through onActivity; getActivity()
+  // does not exist and broke the release-test compile once already.
+  assert.doesNotMatch(test, /scenario\.getActivity\(\)/);
+  assert.match(test, /scenario\.onActivity\(/);
+  // Gradle only compiles a test class; the runner runs what this script lists.
+  assert.match(read('apps/android/run-release-test.sh'), /com\.filmwork\.app\.NativeEdgeToEdgeTest/);
 });
 
 test('the top bar and the dock reach the screen edges', () => {

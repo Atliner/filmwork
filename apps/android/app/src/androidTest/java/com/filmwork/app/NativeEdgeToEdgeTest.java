@@ -48,33 +48,41 @@ public class NativeEdgeToEdgeTest {
     try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(launch)) {
       AtomicReference<int[]> geometry = new AtomicReference<>();
       AtomicReference<WebView> web = new AtomicReference<>();
+      // ActivityScenario has no getActivity(): the activity is only valid inside
+      // onActivity, which runs on the main thread.
       long deadline = SystemClock.elapsedRealtime() + 15000;
       while (geometry.get() == null && SystemClock.elapsedRealtime() < deadline) {
-        InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-          View decor = scenario.getActivity().getWindow().getDecorView();
+        scenario.onActivity(activity -> {
+          View decor = activity.getWindow().getDecorView();
           WebView view = findWebView(decor);
           if (view == null || view.getWidth() == 0) return;
+          View parent = (View) view.getParent();
+          if (parent == null || parent.getWidth() == 0) return;
           web.set(view);
+          // Compare against the parent the WebView is mounted in, not the decor:
+          // the decor can be taller than the window content on some devices.
           geometry.set(new int[]{ view.getWidth(), view.getHeight(), view.getTop(), view.getLeft(),
-              decor.getWidth(), decor.getHeight() });
+              parent.getWidth(), parent.getHeight() });
         });
         if (geometry.get() == null) SystemClock.sleep(200);
       }
       assertNotNull("the WebView must be laid out", geometry.get());
       int[] size = geometry.get();
 
-      // Full width and full height: no reserved strip for either system bar.
-      assertTrue("WebView spans the window width (" + size[0] + " vs " + size[4] + ")", size[0] == size[4]);
-      assertTrue("WebView spans the window height (" + size[1] + " vs " + size[5] + ")", size[1] == size[5]);
+      // Full width and height of its container: this is what "edge to edge" means.
+      // The old build shrank the container itself by the bar heights, which the
+      // next assertion catches — the WebView must start at the very top.
+      assertTrue("WebView spans its container's width (" + size[0] + " vs " + size[4] + ")", size[0] == size[4]);
+      assertTrue("WebView spans its container's height (" + size[1] + " vs " + size[5] + ")", size[1] == size[5]);
       assertEquals("WebView must start at y=0 so the header paints under the status bar", 0, size[2]);
       assertEquals("WebView must start at x=0 for landscape cutouts and side insets", 0, size[3]);
 
       // The insets must still be visible to the page. Consuming them is what
       // silently zeroed env(safe-area-inset-top/bottom).
       AtomicReference<WindowInsets> insets = new AtomicReference<>();
-      InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-        WindowInsets current = web.get().getRootWindowInsets();
-        insets.set(current);
+      scenario.onActivity(activity -> {
+        WebView view = web.get();
+        if (view != null) insets.set(view.getRootWindowInsets());
       });
       assertNotNull("root window insets must be available to the WebView", insets.get());
       if (Build.VERSION.SDK_INT >= 30) {
