@@ -48,12 +48,18 @@ jobs:
             printf '%s' "$KEYSTORE_BASE64" | base64 -d > release.keystore
             echo "Using the repository release keystore."
           else
-            echo "::notice::ANDROID_KEYSTORE_BASE64 is not set; generating a throwaway key. In-app updates will not replace an app built with a different key."
+            # keytool generates a fresh random keypair every run, so this fallback
+            # produces a DIFFERENT signer each build. The APK installs fine on a
+            # clean device, but it cannot replace an earlier build; the previous
+            # copy has to be uninstalled first. Set ANDROID_KEYSTORE_BASE64 to end
+            # that. (A keystore committed to a public repo would let anyone sign a
+            # look-alike app that installs over the real one, so a secret it is.)
+            echo "::warning::ANDROID_KEYSTORE_BASE64 is not set: this APK has a new random signer and will not install over a previous build. Uninstall the old app first, or add the signing secrets."
             keytool -genkeypair -v -keystore release.keystore -alias vizosten \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -storepass "${KEYSTORE_PASSWORD:-vizosten-ci}" \
               -keypass "${KEYSTORE_PASSWORD:-vizosten-ci}" \
-              -dname "CN=Vizosten, OU=Mobile, O=Vizosten, L=, S=, C=IR" >/dev/null
+              -dname "CN=Vizosten, OU=Mobile, O=Vizosten, L=Internet, ST=Tehran, C=IR" >/dev/null
           fi
           ls -l release.keystore
       - name: Exercise native playback on Android emulator
