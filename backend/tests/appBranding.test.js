@@ -18,7 +18,7 @@ test('Vizosten browser and PWA branding reference shipped assets', () => {
   assert.doesNotMatch(header, /<img\b/);
   assert.doesNotMatch(html, /سینمای شخصی شما/);
   const worker = read('frontend/sw.js');
-  for (const asset of ['/styles.css?v=24', '/app.js?v=27']) {
+  for (const asset of ['/styles.css?v=25', '/app.js?v=28', '/boot.js?v=1']) {
     assert.ok(html.includes(asset));
     assert.ok(worker.includes(asset));
   }
@@ -63,6 +63,47 @@ test('the top bar hides on scroll but never strands the user', () => {
   assert.match(css, /prefers-reduced-motion:reduce\) \{ \.site-header \{ transition:none; \}/);
 });
 
+test('no page ships an inline <script> the CSP would refuse', () => {
+  // The server sends `script-src 'self'` (backend/server.js). An inline block is
+  // silently dropped by the browser, which is exactly how the splash screen once
+  // covered a fully working app: the only code that removed #app-splash was inline.
+  const server = read('backend/server.js');
+  assert.match(server, /scriptSrc: \["'self'"\]/, 'this test assumes inline scripts are disallowed');
+  for (const page of ['frontend/index.html', 'backend/private/admin.html']) {
+    const html = read(page);
+    const inline = html.match(/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?<\/script>/g) || [];
+    assert.deepEqual(inline.map((tag) => tag.slice(0, 60)), [], `${page} must not rely on inline scripts`);
+  }
+});
+
+test('health reports which build is running', () => {
+  // "I deployed and nothing changed" must be answerable without an admin login:
+  // the booted build id and the asset versions the running process serves.
+  const server = read('backend/server.js');
+  assert.match(server, /build:\s*\{\s*id: BUILD_ID/);
+  assert.match(server, /assetVersions: \{ styles: 25, app: 28, boot: 1 \}/);
+  // The ids must match what index.html actually asks for, or the marker lies.
+  const html = read('frontend/index.html');
+  assert.match(html, /\/styles\.css\?v=25/);
+  assert.match(html, /\/app\.js\?v=28/);
+  assert.match(html, /\/boot\.js\?v=1/);
+});
+
+test('the splash is dismissed from a file, not an inline block', () => {
+  const html = read('frontend/index.html');
+  const boot = read('frontend/boot.js');
+  // boot.js must load BEFORE app.js: app.js calls window.__vizostenSplashDone.
+  assert.match(html, /<script src="\/boot\.js\?v=1" defer><\/script>\s*<script src="\/campaign-date\.js/);
+  // It is the only thing that can remove the splash, so it must do so on a timer
+  // even when the SPA never boots.
+  assert.match(boot, /splash\.remove\(\)/);
+  assert.match(boot, /setTimeout\(finish, 4200\)/);
+  assert.match(boot, /window\.__vizostenSplashDone = finish/);
+  // The 14s watchdog still replaces the skeleton with a retry panel.
+  assert.match(boot, /boot-failure/);
+  assert.match(boot, /boot-retry/);
+});
+
 test('the SPA can never leave the loading skeleton on screen forever', () => {
   const app = read('frontend/app.js');
   const html = read('frontend/index.html');
@@ -73,7 +114,7 @@ test('the SPA can never leave the loading skeleton on screen forever', () => {
   // The skeleton is cleared in `finally`, and nothing may run before the try.
   assert.match(app, /try \{\s*rememberInviteCode\(\);/);
   assert.match(app, /finally \{\s*loader\?\.remove\(\);/);
-  // If the script never boots at all, index.html shows a retry panel.
-  assert.match(html, /boot-failure/);
-  assert.match(html, /boot-retry/);
+  // If the script never boots at all, boot.js shows a retry panel.
+  assert.match(read('frontend/boot.js'), /boot-failure/);
+  assert.match(read('frontend/boot.js'), /boot-retry/);
 });

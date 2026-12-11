@@ -96,6 +96,10 @@
   /* One master image, cropped to the wordmark and treated as a badge; the name
      sits under it in both languages and the reel underneath is the loader. */
   .app-splash { position:fixed;inset:0;z-index:2000;display:grid;place-items:center;background:radial-gradient(120% 90% at 50% 8%,#1a1206 0%,#0a0a0c 45%,#000 100%);overflow:hidden;opacity:1;transition:opacity .3s ease,transform .3s ease; }
+  /* Failsafe: the splash is dismissed by boot.js (it may not be inline — the CSP
+     forbids inline scripts). If that file 404s on a stale host, this animation
+     still reveals the app, so the site can never look "stuck on loading" again. */
+  .app-splash { animation:splash-failsafe .3s linear 8s forwards; }
   .app-splash.is-leaving { opacity:0;transform:scale(1.04);pointer-events:none; }
   .app-splash-aurora { position:absolute;inset:-20%;background:
       radial-gradient(38% 30% at 22% 28%,rgba(229,9,20,.30),transparent 70%),
@@ -607,6 +611,7 @@
 @keyframes splash-rise { from { opacity:0;transform:translateY(22px) scale(.96); } }
 @keyframes splash-spin { to { transform:rotate(360deg); } }
 @keyframes splash-breathe { 0%,100% { transform:scale(1);filter:saturate(1.15) contrast(1.06) drop-shadow(0 18px 46px rgba(255,160,30,.20)); } 50% { transform:scale(1.035);filter:saturate(1.25) contrast(1.1) drop-shadow(0 22px 58px rgba(255,160,30,.34)); } }
+@keyframes splash-failsafe { to { opacity:0;visibility:hidden;pointer-events:none; } }
 @keyframes splash-reel { 0%,100% { opacity:.22;transform:translateY(0) scaleY(.8); } 40% { opacity:1;transform:translateY(-7px) scaleY(1.25); } }
 @keyframes splash-aurora { from { transform:translate3d(-2%,1%,0) rotate(-2deg); } to { transform:translate3d(3%,-2%,0) rotate(2deg); } }
 @keyframes splash-dots { 0% { content:""; } 25% { content:"."; } 50% { content:".."; } 75% { content:"..."; } }

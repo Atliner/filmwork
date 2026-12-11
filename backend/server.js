@@ -430,6 +430,11 @@ function safePublicUrl(value) {
   }
 }
 
+// Identify the running code. Bumped with the frontend asset versions so an operator
+// can tell "the deploy did nothing" from "the browser is showing a cached copy".
+const BUILD_ID = process.env.BUILD_ID || '2026-12-06-csp-splash-fix';
+const bootedAt = new Date();
+
 app.get('/api/health', asyncRoute(async (_req, res) => {
   const demoMode = process.env.DEMO_DATA === '1';
   let database;
@@ -456,6 +461,14 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     status: healthy ? 'ok' : 'degraded',
+    // Which code is actually running. A host that still serves the old bundle
+    // answers with the old build id, so "I deployed but nothing changed" stops
+    // being a guess: open /api/health and compare, no admin login needed.
+    build: {
+      id: BUILD_ID,
+      bootedAt: bootedAt.toISOString(),
+      assetVersions: { styles: 25, app: 28, boot: 1 },
+    },
     database,
     bots,
     timestamp: new Date().toISOString(),
@@ -1990,6 +2003,10 @@ app.get('/api/admin/deploy/status', requireAdmin, asyncRoute(async (_req, res) =
     // `.git`, so every `git` command the panel suggests fails outright. Detecting
     // it lets the guide offer a path that actually exists on this host.
     gitCheckout: fs.existsSync(path.join(appRoot, '.git')),
+    // `deployBranch()` falls back to 'main'. When the work lives on another
+    // branch, "apply on host" then reports success while copying the old tree —
+    // the update looks like a no-op. Say so instead of letting it silently pass.
+    branchConfigured: Boolean(String(process.env.GITHUB_BRANCH || '').trim()),
     lastRunAt: deployState.lastRunAt,
     lastResult: deployState.lastResult,
     botRuntime: { matchesDisk: runningBotFingerprint === botSourceFingerprint(), fingerprint: runningBotFingerprint.slice(0, 12), processId: process.pid, leader: botStatus.leader, status: { ...botStatus } },

@@ -321,6 +321,28 @@ test('the host self-check reports the runtime, not a crash', async () => {
   assert.ok(Array.isArray(report.data.checks));
 });
 
+test('the deploy status names the branch gap that silently ships stale code', async () => {
+  // With no GITHUB_BRANCH the endpoint falls back to main. Reporting `false`
+  // here is what lets the panel warn instead of claiming a successful update.
+  const saved = process.env.GITHUB_BRANCH;
+  const savedRepo = process.env.GITHUB_REPO;
+  try {
+    delete process.env.GITHUB_BRANCH;
+    process.env.GITHUB_REPO = 'Atliner/filmwork';
+    const implicit = await call('/api/admin/deploy/status');
+    assert.equal(implicit.status, 200);
+    assert.equal(implicit.data.branchConfigured, false);
+    assert.equal(implicit.data.branch, 'main');
+    process.env.GITHUB_BRANCH = 'arena/dcc32b92-filmwork';
+    const explicit = await call('/api/admin/deploy/status');
+    assert.equal(explicit.data.branchConfigured, true);
+    assert.equal(explicit.data.branch, 'arena/dcc32b92-filmwork');
+  } finally {
+    if (saved === undefined) delete process.env.GITHUB_BRANCH; else process.env.GITHUB_BRANCH = saved;
+    if (savedRepo === undefined) delete process.env.GITHUB_REPO; else process.env.GITHUB_REPO = savedRepo;
+  }
+});
+
 test('the deploy panel stays inert until GITHUB_REPO is configured', async () => {
   // The developer .env may already point at the repository; the contract under
   // test is the unconfigured answer, so hide it for this case.
