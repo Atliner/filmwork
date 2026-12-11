@@ -5,6 +5,17 @@ description = "Filmwork desktop web app"
 authors = ["Filmwork"]
 edition = "2021"
 
+# main.rs calls into the library, so the crate needs an explicit lib target.
+# Vite/mobile scaffolding in Tauri 2 expects this shape; without it a fresh
+# `cargo tauri build` can fail to resolve the `filmwork_desktop` crate name.
+[lib]
+name = "filmwork_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "filmwork-desktop"
+path = "src/main.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

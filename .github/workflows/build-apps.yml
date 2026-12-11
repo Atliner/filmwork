@@ -95,7 +95,16 @@ jobs:
         run: cargo install tauri-cli --version "^2" --locked
       - name: Build Windows installer
         working-directory: apps/desktop/src-tauri
-        run: cargo tauri build --bundles nsis
+        shell: pwsh
+        run: |
+          # Capture the full compiler output: cargo failures were reported as a
+          # bare "exit code 1" with no annotation, which is undiagnosable.
+          cargo tauri build --bundles nsis 2>&1 | Tee-Object -FilePath build.log
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content build.log | Select-Object -Last 60 |
+              ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r','%0D' -replace '\n','%0A')" }
+            exit 1
+          }
       - name: Report Windows installer size
         shell: pwsh
         run: |
