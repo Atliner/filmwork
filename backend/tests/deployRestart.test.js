@@ -199,6 +199,13 @@ test('a host without .git gets adoption steps, not failing git commands', () => 
   // Adopting must keep the live tree, not wipe it.
   assert.match(withoutGit['deploy-adopt'], /git reset --mixed FETCH_HEAD/);
   assert.doesNotMatch(withoutGit['deploy-adopt'], /reset --hard/);
+  // Pasting a multi-line block makes git's credential prompt eat the next lines
+  // (the operator saw "Password for 'https://git%20reset...'").
+  assert.doesNotMatch(withoutGit['deploy-adopt'], /\n/, 'adoption must be a single line');
+  // A private repo needs both an authenticated form and a no-persist variant.
+  assert.match(withoutGit['deploy-auth'], /YOUR_TOKEN@github\.com/);
+  assert.match(withoutGit['deploy-auth-once'], /http\.extraheader/);
+  assert.doesNotMatch(withoutGit['deploy-auth-once'], /\n/, 'one-off fetch must stay on one line');
 });
 
 test('the status endpoint reports whether the host is a git checkout', () => {

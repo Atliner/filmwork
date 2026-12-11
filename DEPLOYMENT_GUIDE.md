@@ -329,24 +329,37 @@ node --check server.js
 
 ### اگر پوشهٔ هاست مخزن گیت نیست (خطای `not a git repository`)
 
-اگر فایل‌ها را با File Manager آپلود کرده‌اید یا cPanel آن‌ها را کپی کرده، پوشهٔ `~/filmwork` فایل دارد ولی `.git` ندارد؛ در این حالت **هیچ** فرمان `git` کار نمی‌کند. یک‌بار پوشه را به مخزن تبدیل کنید (فایل‌های فعلی مثل `.env` و `uploads` حفظ می‌شوند):
+اگر فایل‌ها را با File Manager آپلود کرده‌اید یا cPanel آن‌ها را کپی کرده، پوشهٔ `~/filmwork` فایل دارد ولی `.git` ندارد؛ در این حالت **هیچ** فرمان `git` کار نمی‌کند. یک‌بار پوشه را به مخزن تبدیل کنید (فایل‌های فعلی مثل `.env` و `uploads` حفظ می‌شوند).
+
+> **هر دستور را در یک خط بزنید.** اگر یک بلوک چندخطی را یک‌جا بچسبانید، git وقتی رمز می‌پرسد خط بعدی را به‌جای نام کاربری می‌خورد و پیام عجیبی مثل `Password for 'https://git%20reset%20--mixed%20FETCH_HEAD@github.com'` می‌دهد.
+
+**مرحلهٔ ۱ — تبدیل به مخزن:**
 
 ```bash
-cd ~/filmwork
-git init
-git remote add origin https://github.com/Atliner/filmwork.git
-git fetch --depth 1 origin arena/dcc32b92-filmwork
-git reset --mixed FETCH_HEAD          # ایندکس می‌سازد، فایل‌های روی دیسک را پاک نمی‌کند
-git checkout FETCH_HEAD -- .          # فایل‌های کد را با نسخهٔ گیت‌هاب هم‌تراز می‌کند
+cd ~/filmwork && git init && git remote add origin https://github.com/Atliner/filmwork.git && git fetch --depth 1 origin arena/dcc32b92-filmwork
 ```
 
-`git reset --mixed` عمداً استفاده شده: `--hard` فایل‌های .env و uploads را که در گیت نیستند دست نمی‌زند ولی نسخهٔ قدیمی کد را هم بازنویسی می‌کند؛ `--mixed` ایمن‌تر است. برای مخزن خصوصی پیش از `git fetch` این را هم اجرا کنید:
+برای **مخزن خصوصی** این مرحله با `Authentication failed` متوقف می‌شود، چون git نمی‌تواند رمز بپرسد. توکن را داخل آدرس بگذارید و همان خط را دوباره بزنید:
 
 ```bash
-git config http.extraHeader "AUTHORIZATION: bearer github_pat_..."
+cd ~/filmwork && git remote set-url origin https://YOUR_TOKEN@github.com/Atliner/filmwork.git && git fetch --depth 1 origin arena/dcc32b92-filmwork
 ```
 
-از این پس **راه ۲** (و دکمهٔ کنسول) کار می‌کند و دیگر نیازی به این بلوک نیست.
+اگر نمی‌خواهید توکن داخل `.git/config` ذخیره شود، به‌جایش این را بزنید (توکن ذخیره نمی‌شود):
+
+```bash
+cd ~/filmwork && git -c http.extraheader="Authorization: Basic $(printf 'x:%s' YOUR_TOKEN | base64 -w0)" fetch --depth 1 origin arena/dcc32b92-filmwork
+```
+
+**مرحلهٔ ۲ — هم‌تراز کردن فایل‌ها** (پس از موفق شدن fetch):
+
+```bash
+cd ~/filmwork && git reset --mixed FETCH_HEAD && git checkout FETCH_HEAD -- . && git checkout -B arena/dcc32b92-filmwork FETCH_HEAD && mkdir -p backend/tmp && touch backend/tmp/restart.txt
+```
+
+`git reset --mixed` عمداً استفاده شده: `--hard` فایل‌های ویرایش‌نشده را بازنویسی می‌کند، ولی `--mixed` فقط ایندکس می‌سازد و به فایل‌های روی دیسک دست نمی‌زند. `.env` و `uploads` در گیت نیستند و در هر حالت دست‌نخورده می‌مانند.
+
+از این پس **راه ۲** (و دکمهٔ کنسول) کار می‌کند و دیگر نیازی به این مراحل نیست.
 
 ### راه ۲ — `git pull` در Terminal cPanel (بدون هیچ تنظیمی)
 

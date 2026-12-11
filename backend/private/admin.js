@@ -2318,15 +2318,16 @@
     const restart = 'mkdir -p ~/filmwork/backend/tmp && touch ~/filmwork/backend/tmp/restart.txt';
     if (!gitCheckout) {
       return {
-        'deploy-adopt': [
-          'cd ~/filmwork',
-          'git init',
-          'git remote add origin https://github.com/Atliner/filmwork.git',
-          `git fetch --depth 1 origin ${ref}`,
-          // The working tree is the live site; adopt it rather than overwrite it.
-          'git reset --mixed FETCH_HEAD',
-          `git checkout FETCH_HEAD -- .`,
-        ].join('\n'),
+        // One line, not a multi-line block: pasted as separate lines, git's
+        // credential prompt consumes the following lines as the username and
+        // password (the operator saw "Password for 'https://git%20reset%20...'"),
+        // and the fetch fails with "Password authentication is not supported".
+        'deploy-adopt': `cd ~/filmwork && git init && git remote add origin https://github.com/Atliner/filmwork.git && git fetch --depth 1 origin ${ref} && git reset --mixed FETCH_HEAD && git checkout FETCH_HEAD -- .`,
+        // A private repository must authenticate the fetch. The URL form avoids
+        // the username/password prompt entirely; the token stays on the machine.
+        'deploy-auth': `git remote set-url origin https://YOUR_TOKEN@github.com/Atliner/filmwork.git`,
+        // Same fetch without writing the token into .git/config.
+        'deploy-auth-once': `cd ~/filmwork && git -c http.extraheader="Authorization: Basic $(printf 'x:%s' YOUR_TOKEN | base64 -w0)" fetch --depth 1 origin ${ref}`,
         'deploy-css': 'cd ~/filmwork/backend && npm run build:css',
         'deploy-restart': restart,
         'deploy-manual': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref}`,
@@ -2358,9 +2359,13 @@
         <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" dir="ltr">github.com/settings/personal-access-tokens/new</a>
         → Contents = Read-only. (Deploy keys برای این دکمه کار نمی‌کند.)</span></div>`}
       ${status.gitCheckout === false ? `<div class="callout callout--danger">${ICONS.warn}<span><b>این پوشه مخزن گیت نیست.</b> پوشهٔ <code dir="ltr">~/filmwork</code> روی هاست <code>.git</code> ندارد (فایل‌ها با File Manager آپلود شده‌اند)، بنابراین هیچ فرمان <code>git</code> روی آن کار نمی‌کند و خطای «not a git repository» می‌دهد.<br>
-        <b>یک‌بار</b> این بلوک را در cPanel → Terminal اجرا کنید تا پوشه به مخزن تبدیل شود؛ فایل‌های فعلی حفظ می‌شوند و فقط به همان نسخهٔ گیت‌هاب می‌رسند:
+        <b>مرحلهٔ ۱ — تبدیل به مخزن</b> (فایل‌های فعلی حفظ می‌شوند). این یک خط است؛ اگر چند خط جدا بچسبانید، git از شما رمز می‌پرسد و دستور بعدی را به‌جای نام کاربری می‌خورد:
         ${CODE(snippets['deploy-adopt'], 'deploy-adopt')}
-        <span class="muted" style="font-size:11.5px">بعد از این، دکمهٔ «اعمال روی هاست» بالای همین صفحه بدون ترمینال کار می‌کند. پیش از اجرا از <code dir="ltr">~/filmwork/backend/.env</code> و پوشهٔ <code dir="ltr">uploads</code> نسخهٔ پشتیبان بگیرید.</span></span></div>` : ''}
+        <b style="display:block;margin-top:10px">مرحلهٔ ۲ — فقط برای مخزن خصوصی.</b> اگر مرحلهٔ ۱ با <code dir="ltr">Authentication failed</code> متوقف شد، توکن را در آدرس قرار دهید (به‌جای <code dir="ltr">YOUR_TOKEN</code>) و همان یک خط را دوباره بزنید:
+        ${CODE(snippets['deploy-auth'], 'deploy-auth')}
+        <b style="display:block;margin-top:10px">مرحلهٔ ۳ — هم‌تراز کردن فایل‌ها:</b>
+        ${CODE(`cd ~/filmwork && git reset --mixed FETCH_HEAD && git checkout FETCH_HEAD -- . && git checkout -B ${esc(status.branch || 'main')} FETCH_HEAD && mkdir -p backend/tmp && touch backend/tmp/restart.txt`, 'deploy-finish')}
+        <span class="muted" style="font-size:11.5px">بعد از این، دکمهٔ «اعمال روی هاست» بالای همین صفحه بدون ترمینال کار می‌کند. پیش از اجرا از <code dir="ltr">~/filmwork/backend/.env</code> و پوشهٔ <code dir="ltr">uploads</code> نسخهٔ پشتیبان بگیرید. توکن در آدرس، داخل <code dir="ltr">.git/config</code> ذخیره می‌شود؛ اگر نمی‌خواهید ذخیره شود، از <code dir="ltr">deploy-auth-once</code> در راهنما استفاده کنید.</span></span></div>` : ''}
       ${status.upstreamError ? `<div class="callout callout--danger">${ICONS.warn}<span><b>سرور همین حالا نمی‌تواند به گیت‌هاب وصل شود،</b> پس دکمه‌های پایین کار نمی‌کنند (فایلی هم نوشته نمی‌شود).<br>پیام سرور: ${esc(status.upstreamError)}<br>
         <b>سریع‌ترین راه:</b> در cPanel → <b>Terminal</b> این یک فرمان را بزنید؛ کد، استایل و ری‌استارت را با هم انجام می‌دهد:
         ${CODE(snippets['deploy-full'], 'deploy-full')}
