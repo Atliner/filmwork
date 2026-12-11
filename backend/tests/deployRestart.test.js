@@ -217,3 +217,22 @@ test('the status endpoint reports whether the host is a git checkout', () => {
   assert.match(admin, /status\.gitCheckout === false/);
   assert.match(admin, /این پوشه مخزن گیت نیست/);
 });
+
+test('a second domain works without being listed in .env', () => {
+  const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+  // Origin host === request Host means same-origin, whatever alias is in .env.
+  assert.match(server, /function originAllowed\(origin, req\)/);
+  assert.match(server, /new URL\(clean\)\.host\.toLowerCase\(\) === String\(req\.headers\.host \|\| ''\)\.toLowerCase\(\)/);
+  // A genuinely foreign origin must still be refused.
+  assert.match(server, /ORIGIN_REJECTED/);
+  // And an explicit allowlist entry still short-circuits.
+  assert.match(server, /if \(allowedOrigins\.has\(clean\)\) return true;/);
+});
+
+test('CORS_ORIGINS accepts a comma-separated list of domains', () => {
+  const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+  const block = server.match(/const allowedOrigins = new Set\([\s\S]*?\);/);
+  assert.ok(block, 'allowlist construction must exist');
+  assert.match(block[0], /\.split\(','\)/);
+  assert.match(block[0], /CORS_ORIGINS \|\| process\.env\.APP_URL/);
+});

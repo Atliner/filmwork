@@ -216,6 +216,11 @@ const allowedOrigins = new Set(
     .map((origin) => origin.trim().replace(/^["']|["']$/g, '').replace(/\/$/, ''))
     .filter(Boolean),
 );
+if (allowedOrigins.size) {
+  // Printed once at boot: when a second domain "loads but every API call fails",
+  // this line shows exactly which origins the process accepted.
+  console.log(`CORS allowlist: ${[...allowedOrigins].join(', ')} (plus each request's own Host)`);
+}
 for (const origin of allowedOrigins) {
   // A path or a trailing slash turns into an origin that never matches, and every
   // cross-origin call then fails with 403 ORIGIN_REJECTED.
@@ -231,18 +236,65 @@ for (const origin of allowedOrigins) {
     console.warn(`CORS_ORIGINS entry ${JSON.stringify(origin)} is not a valid origin.`);
   }
 }
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.has(origin.replace(/\/$/, '')) || (!isProduction && /^https?:\/\/localhost(?::\d+)?$/.test(origin))) {
-      return callback(null, true);
-    }
-    return callback(new AppError(403, 'ORIGIN_REJECTED', 'مبدأ درخواست مجاز نیست.'));
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Ad-Session'],
-  maxAge: 86400,
+// The same deployment is routinely reachable on several domains (a primary plus
+// aliases, or an old and a new one during a rename). Requests from any host that
+// reaches this very server are same-origin by definition, so they are allowed
+// without listing every alias first — otherwise a second domain loads the page
+// and then every API call fails with 403 ORIGIN_REJECTED. CORS_ORIGINS still
+// controls genuine cross-origin use (an app shell on another origin).
+function originHost(origin) {
+  try {
+    return new URL(origin).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+// The same deployment is routinely reachable on several domains (a primary plus
+// aliases, or old and new during a rename). A request whose Origin host equals
+// the Host header is same-origin by definition and must not need an allowlist
+// entry — otherwise the second domain loads the page and then every API call
+// fails with 403 ORIGIN_REJECTED. CORS_ORIGINS still governs genuinely
+// cross-origin callers (an app shell served from another origin).
+function sameHostAsRequest(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    return new URL(origin).host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function originAllowed(origin, req) {
+  // `origin` is undefined for same-origin navigations and same-origin fetch.
+  if (!origin) return true;
+  const clean = origin.replace(/\/$/, '');
+  if (allowedOrigins.has(clean)) return true;
+  if (!isProduction && /^https?:\/\/localhost(?::\d+)?$/.test(origin)) return true;
+  // The request reached this server under a host, and the browser says the page
+  // came from that same host: same-origin, regardless of which alias is in .env.
+  try {
+    return new URL(clean).host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+app.use((req, _res, next) => { req.originAllowed = originAllowed(req.headers.origin, req); next(); });
+app.use(cors((req, callback) => {
+  callback(null, {
+    origin: req.originAllowed,
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Ad-Session'],
+    maxAge: 86400,
+  });
 }));
+app.use((req, _res, next) => {
+  if (req.originAllowed) return next();
+  return next(new AppError(403, 'ORIGIN_REJECTED', 'مبدأ درخواست مجاز نیست.'));
+});
 app.use(cookieParser());
 app.use(bodyParser.json({ limit: '300kb', strict: true }));
 app.use(bodyParser.urlencoded({ extended: false, limit: '100kb' }));
