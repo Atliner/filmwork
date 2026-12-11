@@ -327,6 +327,27 @@ node --check server.js
 
 > دکمه کنسول فقط `backend/`، `frontend/`، `database/` و چند فایل ریشه را همگام می‌کند؛ **`apps/` را نه**. فایل‌های APK/EXE از artifactهای گردش‌کار `build-apps.yml` می‌آیند.
 
+### اگر پوشهٔ هاست مخزن گیت نیست (خطای `not a git repository`)
+
+اگر فایل‌ها را با File Manager آپلود کرده‌اید یا cPanel آن‌ها را کپی کرده، پوشهٔ `~/filmwork` فایل دارد ولی `.git` ندارد؛ در این حالت **هیچ** فرمان `git` کار نمی‌کند. یک‌بار پوشه را به مخزن تبدیل کنید (فایل‌های فعلی مثل `.env` و `uploads` حفظ می‌شوند):
+
+```bash
+cd ~/filmwork
+git init
+git remote add origin https://github.com/Atliner/filmwork.git
+git fetch --depth 1 origin arena/dcc32b92-filmwork
+git reset --mixed FETCH_HEAD          # ایندکس می‌سازد، فایل‌های روی دیسک را پاک نمی‌کند
+git checkout FETCH_HEAD -- .          # فایل‌های کد را با نسخهٔ گیت‌هاب هم‌تراز می‌کند
+```
+
+`git reset --mixed` عمداً استفاده شده: `--hard` فایل‌های .env و uploads را که در گیت نیستند دست نمی‌زند ولی نسخهٔ قدیمی کد را هم بازنویسی می‌کند؛ `--mixed` ایمن‌تر است. برای مخزن خصوصی پیش از `git fetch` این را هم اجرا کنید:
+
+```bash
+git config http.extraHeader "AUTHORIZATION: bearer github_pat_..."
+```
+
+از این پس **راه ۲** (و دکمهٔ کنسول) کار می‌کند و دیگر نیازی به این بلوک نیست.
+
 ### راه ۲ — `git pull` در Terminal cPanel (بدون هیچ تنظیمی)
 
 ```bash

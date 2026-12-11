@@ -125,7 +125,7 @@ test('the helper still writes a valid marker on its own', async () => {
 
 test('the manual fallback command targets the configured branch, not always main', () => {
   const admin = fs.readFileSync(path.join(__dirname, '../private/admin.js'), 'utf8');
-  const block = admin.match(/function deploySnippets\(branch\) \{[\s\S]*?\n  \}/);
+  const block = admin.match(/function deploySnippets\(branch, gitCheckout = true\) \{[\s\S]*?\n  \}/);
   assert.ok(block, 'deploySnippets must exist');
   const snippets = new Function(`${block[0]}; return deploySnippets;`)()('arena/dcc32b92-filmwork');
   // Hard-coding origin/main on a feature branch silently deploys nothing.
@@ -177,4 +177,36 @@ test('missingColumns extracts only the columns the server named', () => {
   assert.deepEqual(missingColumns(error, columns, 'ml'), ['audio_link_primary']);
   // A message naming nothing must not silently drop the whole list.
   assert.deepEqual(missingColumns({ sqlMessage: 'some other failure' }, columns, 'ml'), []);
+});
+
+test('a host without .git gets adoption steps, not failing git commands', () => {
+  const admin = fs.readFileSync(path.join(__dirname, '../private/admin.js'), 'utf8');
+  const block = admin.match(/function deploySnippets\(branch, gitCheckout = true\) \{[\s\S]*?\n  \}/);
+  assert.ok(block, 'deploySnippets must accept the gitCheckout flag');
+  const deploySnippets = new Function(`${block[0]}; return deploySnippets;`)();
+
+  const withGit = deploySnippets('main', true);
+  assert.match(withGit['deploy-full'], /git fetch origin/);
+  assert.equal(withGit['deploy-adopt'], undefined, 'no adoption step when .git exists');
+
+  const withoutGit = deploySnippets('arena/dcc32b92-filmwork', false);
+  // A plain `git fetch` in a non-repo is exactly the failure the operator hit.
+  assert.ok(withoutGit['deploy-adopt'], 'adoption snippet must exist');
+  assert.match(withoutGit['deploy-adopt'], /git init/);
+  assert.match(withoutGit['deploy-adopt'], /git remote add origin https:\/\/github\.com\/Atliner\/filmwork\.git/);
+  // Must target the same branch the panel deploys, not a hard-coded main.
+  assert.match(withoutGit['deploy-adopt'], /origin arena\/dcc32b92-filmwork/);
+  // Adopting must keep the live tree, not wipe it.
+  assert.match(withoutGit['deploy-adopt'], /git reset --mixed FETCH_HEAD/);
+  assert.doesNotMatch(withoutGit['deploy-adopt'], /reset --hard/);
+});
+
+test('the status endpoint reports whether the host is a git checkout', () => {
+  const server = fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8');
+  assert.match(server, /gitCheckout: fs\.existsSync\(path\.join\(appRoot, '\.git'\)\)/);
+  const admin = fs.readFileSync(path.join(__dirname, '../private/admin.js'), 'utf8');
+  // The panel must branch on it, and warn before offering doomed commands.
+  assert.match(admin, /deploySnippets\(status\.branch, status\.gitCheckout !== false\)/);
+  assert.match(admin, /status\.gitCheckout === false/);
+  assert.match(admin, /این پوشه مخزن گیت نیست/);
 });

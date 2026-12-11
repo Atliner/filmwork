@@ -1928,11 +1928,16 @@ const deployState = { lastRunAt: null, lastResult: null, currentRef: null };
 app.get('/api/admin/deploy/status', requireAdmin, asyncRoute(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const repo = process.env.GITHUB_REPO || null;
+  const appRoot = path.resolve(__dirname, '..');
   const base = {
     configured: Boolean(repo),
     repo,
     branch: deployBranch(),
-    appRoot: path.resolve(__dirname, '..'),
+    appRoot,
+    // Hosts built by uploading a zip in File Manager have the files but no
+    // `.git`, so every `git` command the panel suggests fails outright. Detecting
+    // it lets the guide offer a path that actually exists on this host.
+    gitCheckout: fs.existsSync(path.join(appRoot, '.git')),
     lastRunAt: deployState.lastRunAt,
     lastResult: deployState.lastResult,
     botRuntime: { matchesDisk: runningBotFingerprint === botSourceFingerprint(), fingerprint: runningBotFingerprint.slice(0, 12), processId: process.pid, leader: botStatus.leader, status: { ...botStatus } },

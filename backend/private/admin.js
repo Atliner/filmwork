@@ -2309,12 +2309,34 @@
   /* --------------------------------------------------------------- deploy */
   // The branch matters: on a non-default branch `origin/main` pulls the wrong
   // code, which is the most common reason a "manual update" looks like a no-op.
-  function deploySnippets(branch) {
+  // `gitCheckout` is false on hosts where the files were uploaded by hand (zip
+  // via File Manager) or copied in by cPanel — there is no `.git`, so every git
+  // command fails with "not a git repository". Those hosts need a one-time
+  // adoption step before git can be used at all.
+  function deploySnippets(branch, gitCheckout = true) {
     const ref = String(branch || 'main').trim() || 'main';
+    const restart = 'mkdir -p ~/filmwork/backend/tmp && touch ~/filmwork/backend/tmp/restart.txt';
+    if (!gitCheckout) {
+      return {
+        'deploy-adopt': [
+          'cd ~/filmwork',
+          'git init',
+          'git remote add origin https://github.com/Atliner/filmwork.git',
+          `git fetch --depth 1 origin ${ref}`,
+          // The working tree is the live site; adopt it rather than overwrite it.
+          'git reset --mixed FETCH_HEAD',
+          `git checkout FETCH_HEAD -- .`,
+        ].join('\n'),
+        'deploy-css': 'cd ~/filmwork/backend && npm run build:css',
+        'deploy-restart': restart,
+        'deploy-manual': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref}`,
+        'deploy-full': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref} && cd backend && npm run build:css && mkdir -p tmp && touch tmp/restart.txt`,
+      };
+    }
     return {
       'deploy-manual': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref}`,
       'deploy-css': 'cd ~/filmwork/backend && npm run build:css',
-      'deploy-restart': 'mkdir -p ~/filmwork/backend/tmp && touch ~/filmwork/backend/tmp/restart.txt',
+      'deploy-restart': restart,
       'deploy-full': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref} && cd backend && npm run build:css && mkdir -p tmp && touch tmp/restart.txt`,
     };
   }
@@ -2323,7 +2345,7 @@
     const root = $('#view-root');
     root.innerHTML = '<section class="view"><div class="skeleton" style="height:260px"></div></section>';
     const status = await api('/api/admin/deploy/status');
-    const snippets = deploySnippets(status.branch);
+    const snippets = deploySnippets(status.branch, status.gitCheckout !== false);
     window.__guideCodes = { ...(window.__guideCodes || {}), ...snippets };
     const upstream = status.upstream;
     const lastRun = status.lastResult;
@@ -2335,6 +2357,10 @@
         برای مخزن خصوصی <code>GITHUB_TOKEN</code> هم لازم است؛ ساخت آن در تنظیمات <b>حساب شخصی</b> است نه مخزن:
         <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" dir="ltr">github.com/settings/personal-access-tokens/new</a>
         → Contents = Read-only. (Deploy keys برای این دکمه کار نمی‌کند.)</span></div>`}
+      ${status.gitCheckout === false ? `<div class="callout callout--danger">${ICONS.warn}<span><b>این پوشه مخزن گیت نیست.</b> پوشهٔ <code dir="ltr">~/filmwork</code> روی هاست <code>.git</code> ندارد (فایل‌ها با File Manager آپلود شده‌اند)، بنابراین هیچ فرمان <code>git</code> روی آن کار نمی‌کند و خطای «not a git repository» می‌دهد.<br>
+        <b>یک‌بار</b> این بلوک را در cPanel → Terminal اجرا کنید تا پوشه به مخزن تبدیل شود؛ فایل‌های فعلی حفظ می‌شوند و فقط به همان نسخهٔ گیت‌هاب می‌رسند:
+        ${CODE(snippets['deploy-adopt'], 'deploy-adopt')}
+        <span class="muted" style="font-size:11.5px">بعد از این، دکمهٔ «اعمال روی هاست» بالای همین صفحه بدون ترمینال کار می‌کند. پیش از اجرا از <code dir="ltr">~/filmwork/backend/.env</code> و پوشهٔ <code dir="ltr">uploads</code> نسخهٔ پشتیبان بگیرید.</span></span></div>` : ''}
       ${status.upstreamError ? `<div class="callout callout--danger">${ICONS.warn}<span><b>سرور همین حالا نمی‌تواند به گیت‌هاب وصل شود،</b> پس دکمه‌های پایین کار نمی‌کنند (فایلی هم نوشته نمی‌شود).<br>پیام سرور: ${esc(status.upstreamError)}<br>
         <b>سریع‌ترین راه:</b> در cPanel → <b>Terminal</b> این یک فرمان را بزنید؛ کد، استایل و ری‌استارت را با هم انجام می‌دهد:
         ${CODE(snippets['deploy-full'], 'deploy-full')}
