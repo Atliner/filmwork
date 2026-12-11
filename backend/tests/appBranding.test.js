@@ -46,3 +46,34 @@ test('Windows release does not open a console and retains native window controls
   assert.notEqual(config.app.windows[0].decorations, false);
   assert.match(read('apps/desktop/src-tauri/src/lib.rs'), /DwmSetWindowAttribute/);
 });
+
+test('the top bar hides on scroll but never strands the user', () => {
+  const app = read('frontend/app.js');
+  const css = read('frontend/tailwind.css');
+  // Telegram-style chrome: slide away going down, return going up.
+  assert.match(app, /function watchHeader\(\)/);
+  assert.match(app, /header\.classList\.add\('is-hidden'\)/);
+  assert.match(app, /header\.classList\.remove\('is-hidden'\)/);
+  // A jittery touch screen must not flicker the bar.
+  assert.match(app, /Math\.abs\(delta\) < 8/);
+  // It must always be visible at the top of the page.
+  assert.match(app, /const atTop = y < 64/);
+  assert.match(css, /\.site-header\.is-hidden \{ transform:translateY\(-100%\); \}/);
+  // Respect reduced motion rather than sliding under the user's feet.
+  assert.match(css, /prefers-reduced-motion:reduce\) \{ \.site-header \{ transition:none; \}/);
+});
+
+test('the SPA can never leave the loading skeleton on screen forever', () => {
+  const app = read('frontend/app.js');
+  const html = read('frontend/index.html');
+  // A request with no deadline used to block the first paint indefinitely.
+  assert.match(app, /new AbortController\(\)/);
+  assert.match(app, /NETWORK_TIMEOUT/);
+  assert.match(app, /clearTimeout\(timer\)/);
+  // The skeleton is cleared in `finally`, and nothing may run before the try.
+  assert.match(app, /try \{\s*rememberInviteCode\(\);/);
+  assert.match(app, /finally \{\s*loader\?\.remove\(\);/);
+  // If the script never boots at all, index.html shows a retry panel.
+  assert.match(html, /boot-failure/);
+  assert.match(html, /boot-retry/);
+});

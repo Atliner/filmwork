@@ -1,7 +1,11 @@
 plugins { id 'com.android.application' }
 
+// The APK is a WebView over the live site; it embeds no content of its own, so
+// this must be the deployed origin. CI passes it as FILMWORK_APP_URL from the
+// build-apps workflow input. The fallback is only a last resort for a local
+// build and is intentionally the project's own host, not a stale one.
 String appUrl = providers.environmentVariable('FILMWORK_APP_URL')
-    .orElse('https://namdarcompost.ir/#/home').get().trim()
+    .orElse('https://izbanfadns.net/#/home').get().trim()
 if (!appUrl.matches('^https://[^/]+(/.*)?$')) {
     throw new GradleException('FILMWORK_APP_URL must be the public HTTPS site URL, not the origin IP.')
 }

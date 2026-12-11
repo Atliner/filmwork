@@ -2370,5 +2370,33 @@
     }
   }
 
+  // Telegram-style top bar: hide on downward scroll, reveal on upward. A header
+  // that is always visible costs a phone ~70px of posters at all times, which is
+  // exactly the chrome Telegram drops. Small movements are ignored so a jittery
+  // touch screen does not flicker it.
+  function watchHeader() {
+    const header = document.getElementById('site-header');
+    if (!header) return;
+    let last = window.scrollY || 0;
+    let ticking = false;
+    const apply = () => {
+      ticking = false;
+      const y = Math.max(0, window.scrollY || 0);
+      const delta = y - last;
+      if (Math.abs(delta) < 8) return; // ignore jitter and momentum noise
+      const atTop = y < 64;
+      if (atTop) header.classList.remove('is-hidden');
+      else if (delta > 0) header.classList.add('is-hidden');
+      else header.classList.remove('is-hidden');
+      last = y;
+    };
+    window.addEventListener('scroll', () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(apply);
+    }, { passive: true });
+  }
+
+  watchHeader();
   initialize();
 })();
