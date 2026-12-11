@@ -91,20 +91,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
-      - name: Build Windows installer
-        working-directory: apps/desktop/src-tauri
-        shell: pwsh
-        run: |
-          # Capture the full compiler output: cargo failures were reported as a
-          # bare "exit code 1" with no annotation, which is undiagnosable.
-          cargo tauri build --bundles nsis 2>&1 | Tee-Object -FilePath build.log
-          if ($LASTEXITCODE -ne 0) {
-            Get-Content build.log | Select-Object -Last 60 |
-              ForEach-Object { Write-Host "::error::$($_ -replace '%','%25' -replace '\r','%0D' -replace '\n','%0A')" }
-            exit 1
-          }
+      # The official action ships a prebuilt CLI and runs the bundling itself.
+      # `cargo install tauri-cli --locked` compiled the CLI from source and failed
+      # with a bare exit code whenever a dependency broke its pin.
+      - uses: tauri-apps/tauri-action@v0
+        with:
+          projectPath: apps/desktop
+          args: --bundles nsis
       - name: Report Windows installer size
         shell: pwsh
         run: |
