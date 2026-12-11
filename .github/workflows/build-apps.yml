@@ -31,9 +31,41 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      # A release APK must be signed with a stable key or Android refuses to
+      # install it over an earlier build (INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+      # CI runners have no ~/.android keystore, so every debug-signed build got a
+      # different signer. Prefer the repository secret; otherwise create a
+      # throwaway key so the build still produces an installable APK.
+      - name: Prepare Android signing key
+        if: ${{ !cancelled() }}
+        working-directory: apps/android
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | base64 -d > release.keystore
+            echo "Using the repository release keystore."
+          else
+            echo "::notice::ANDROID_KEYSTORE_BASE64 is not set; generating a throwaway key. In-app updates will not replace an app built with a different key."
+            keytool -genkeypair -v -keystore release.keystore -alias vizosten \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "${KEYSTORE_PASSWORD:-vizosten-ci}" \
+              -keypass "${KEYSTORE_PASSWORD:-vizosten-ci}" \
+              -dname "CN=Vizosten, OU=Mobile, O=Vizosten, L=, S=, C=IR" >/dev/null
+          fi
+          ls -l release.keystore
       - name: Exercise native playback on Android emulator
         env:
           FILMWORK_APP_URL: ${{ inputs.public_app_url }}
+          # The instrumented run builds the release variant too, so it needs the
+          # same key the shipped APK uses.
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PATH: release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'vizosten-ci' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'vizosten' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || 'vizosten-ci' }}
         uses: reactivecircus/android-emulator-runner@v2
         with:
           # API 29's stock emulator WebView predates WEB_MESSAGE_LISTENER.
@@ -51,7 +83,22 @@ jobs:
         working-directory: apps/android
         env:
           FILMWORK_APP_URL: ${{ inputs.public_app_url }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PATH: release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || 'vizosten-ci' }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS || 'vizosten' }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || 'vizosten-ci' }}
         run: gradle assembleRelease
+      - name: Verify the APKs are signed
+        if: ${{ !cancelled() }}
+        working-directory: apps/android
+        shell: bash
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          for apk in app/build/outputs/apk/release/*.apk; do
+            echo "Checking $apk"
+            "$APKSIGNER" verify --print-certs "$apk" | grep -E "Signer #1 certificate DN|SHA-256" | head -2
+          done
       - name: Report APK sizes
         if: ${{ !cancelled() }}
         shell: bash

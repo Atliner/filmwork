@@ -4,11 +4,17 @@ plugins { id 'com.android.application' }
 // this must be the deployed origin. CI passes it as FILMWORK_APP_URL from the
 // build-apps workflow input. The fallback is only a last resort for a local
 // build and is intentionally the project's own host, not a stale one.
+// A bare origin is what LoadUrl should receive. A `#/home` fragment is ignored by
+// loadUrl anyway, but leaving it in made APP_URL disagree with the site's own
+// value, so normalise once here.
 String appUrl = providers.environmentVariable('FILMWORK_APP_URL')
-    .orElse('https://izbanfadns.net/#/home').get().trim()
+    .orElse('https://namdarcompost.ir').get().trim().replaceAll('/#.*$', '').replaceAll('/+$', '')
 if (!appUrl.matches('^https://[^/]+(/.*)?$')) {
     throw new GradleException('FILMWORK_APP_URL must be the public HTTPS site URL, not the origin IP.')
 }
+// The live host, as of this build. Keep it in one place so a future domain change
+// is a single edit; CI overrides it with FILMWORK_APP_URL.
+logger.lifecycle("Android APP_URL = ${appUrl}")
 
 // Native playback is bundled in the Android app. The activity is private and
 // can only be launched through the origin-scoped bridge in MainActivity.
@@ -35,8 +41,8 @@ android {
         targetSdk 35
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         testProguardFiles 'test-proguard-rules.pro'
-        versionCode 13
-        versionName '1.12.0'
+        versionCode 14
+        versionName '1.13.0'
         buildConfigField 'String', 'APP_URL', '"' + appUrl.replace('\\', '\\\\').replace('"', '\\"') + '"'
     }
     // Each standalone APK carries just one CPU architecture. Never offer the
@@ -54,9 +60,27 @@ android {
     packaging { jniLibs { useLegacyPackaging true } }
     buildFeatures { buildConfig true }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    // A release build signed with the debug key cannot be installed over a
+    // previous build once that key differs (a fresh CI runner generates a new
+    // ~/.android/debug.keystore every time, so every run produces a *different*
+    // signer). Android then refuses the update with INSTALL_FAILED_UPDATE_
+    // INCOMPATIBLE. A dedicated release keystore, restored from a secret, keeps
+    // the signer stable across builds so in-app updates can replace the app.
+    signingConfigs {
+        if (System.getenv('ANDROID_KEYSTORE_BASE64')) {
+            release {
+                storeFile file(System.getenv('ANDROID_KEYSTORE_PATH') ?: 'release.keystore')
+                storePassword System.getenv('ANDROID_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS') ?: 'vizosten'
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD') ?: System.getenv('ANDROID_KEYSTORE_PASSWORD')
+            }
+        }
+    }
     buildTypes {
         release {
-            signingConfig signingConfigs.debug
+            // Fall back to the debug key only when no release keystore is supplied,
+            // so a local build still works; CI always provides one.
+            signingConfig System.getenv('ANDROID_KEYSTORE_BASE64') ? signingConfigs.release : signingConfigs.debug
             // Release shrinking has caused JNI-only LibVLC symbols to disappear
             // in some integrations. Prefer a reliable player over tiny Java savings.
             minifyEnabled false

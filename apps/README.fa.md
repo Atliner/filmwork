@@ -1,6 +1,6 @@
 # اپ‌های سبک Vizosten | ویزوستن
 
-Android و Windows سایت زنده را از `https://izbanfadns.net/#/home` نمایش می‌دهند. محتوا و API داخل اپ کپی نمی‌شوند. پلیر Android با موتور بومی LibVLC پیاده‌سازی شده؛ Windows و مرورگر از پلیر وب استفاده می‌کنند. اتصال Android نیازمند انتشار frontend جدید روی سایت و نسخهٔ جدید APK است. کارکرد پلیر بومی و تبلیغات هنوز باید روی دستگاه واقعی بررسی شود.
+Android و Windows سایت زنده را از دامنهٔ تنظیم‌شده نمایش می‌دهند (پیش‌فرض این نسخه: `https://namdarcompost.ir`). محتوا و API داخل اپ کپی نمی‌شوند. پلیر Android با موتور بومی LibVLC پیاده‌سازی شده؛ Windows و مرورگر از پلیر وب استفاده می‌کنند. اتصال Android نیازمند انتشار frontend جدید روی سایت و نسخهٔ جدید APK است. کارکرد پلیر بومی و تبلیغات هنوز باید روی دستگاه واقعی بررسی شود.
 
 ## ظاهر و نمایش
 
@@ -9,6 +9,34 @@ Android و Windows سایت زنده را از `https://izbanfadns.net/#/home` �
 ## Android
 
 از `android-actions/setup-android@v4` استفاده کنید و `tools` را به SDK Manager ندهید؛ این پکیج قدیمی حذف شده است و باعث خطای `Failed to find package 'tools'` می‌شود. Workflow این branch تنها `platform-tools` را نصب می‌کند. ساخت APK با Java 17، Gradle 8.9 و shrink/minify فعال انجام می‌شود.
+
+### امضای APK (مهم برای نصب و به‌روزرسانی)
+
+نسخه‌های قبلی با کلید **debug** امضا می‌شدند. هر بار که GitHub Actions اجرا می‌شد، یک runner تازه یک `debug.keystore` جدید می‌ساخت، پس **هر بیلد امضای متفاوتی داشت**. نتیجه: نصب نسخهٔ جدید روی نسخهٔ قبلی با `INSTALL_FAILED_UPDATE_INCOMPATIBLE` شکست می‌خورد و به‌روزرسانی از داخل اپ هم کار نمی‌کرد.
+
+حالا workflow از یک keystore ثابت استفاده می‌کند. برای فعال‌کردن آن، این secretها را در GitHub → Settings → Secrets and variables → Actions بسازید:
+
+| Secret | مقدار |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | خروجی `base64 -w0 release.keystore` |
+| `ANDROID_KEYSTORE_PASSWORD` | رمز keystore |
+| `ANDROID_KEY_ALIAS` | `vizosten` |
+| `ANDROID_KEY_PASSWORD` | رمز کلید |
+
+اگر secret تنظیم نشده باشد، workflow یک کلید موقت می‌سازد تا بیلد بشکند نه اینکه متوقف شود؛ اما در این حالت هر بیلد امضای متفاوتی دارد و **به‌روزرسانی روی نسخهٔ قبلی نصب نمی‌شود**. در آن صورت باید نسخهٔ قبلی را حذف کنید یا از secret استفاده کنید.
+
+برای ساخت keystore:
+```bash
+keytool -genkeypair -v -keystore release.keystore -alias vizosten \
+  -keyalg RSA -keysize 2048 -validity 10000
+base64 -w0 release.keystore   # این خروجی را در ANDROID_KEYSTORE_BASE64 بگذارید
+```
+
+> این فایل را در گیت commit نکنید. فقط در secret قرار می‌گیرد.
+
+### نصب روی گوشی
+
+هر APK فقط برای یک معماری است. برای گوشی سامسونگ `SM-A175F` فایل **`Vizosten-Android-ARM64`** درست است. اگر هنگام نصب «برنامه نصب نشد» دیدید، معمول‌ترین علت ناسازگاری امضا با نسخهٔ نصب‌شدهٔ قبلی است: نسخهٔ قبلی را حذف کنید و دوباره نصب کنید.
 
 برای کاهش حجم دانلود، خروجی Android برای هر معماری پردازنده جداست: `ARM64` برای بیشتر گوشی‌های ۶۴ بیتی امروزی، `ARM32` برای دستگاه‌های ARM قدیمی ۳۲ بیتی و نسخه‌های `x86`/`x86_64` برای دستگاه‌های Intel. این فایل‌ها قابل جایگزینی روی معماری ناسازگار نیستند. کتابخانه‌های بومی در APK فشرده‌اند؛ فضای نصب‌شده ممکن است بزرگ‌تر از فایل دانلودی باشد. برای انتشار روی Play Store باید راهکار نسخه‌بندی و امضای انتشار جداگانه بررسی شود.
 
