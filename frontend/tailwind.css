@@ -133,6 +133,12 @@
   .skeleton-line.wide { width:260px;height:26px; }
   .skeleton-grid { display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:20px; }
   .skeleton.poster { aspect-ratio:2/3;border-radius:18px; }
+  /* Shown only when the SPA never painted (see the watchdog in index.html). */
+  .boot-failure { display:grid;justify-items:center;gap:10px;padding:56px 18px;text-align:center; }
+  .boot-failure strong { font-size:17px;font-weight:800;color:#fff; }
+  .boot-failure p { margin:0;font-size:12.5px;line-height:2;color:#a1a1aa;max-width:340px; }
+  .boot-failure button { margin-top:6px;padding:11px 22px;border:0;border-radius:999px;background:#ffb4aa;color:#690003;font-weight:800;font-size:13px;cursor:pointer; }
+  .boot-failure button:hover { background:#fff; }
 
   /* Telegram-style bottom bar: brighter pane than the top bar, thicker blur and
      a rim light so it reads as glass over posters scrolling underneath. */

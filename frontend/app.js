@@ -170,13 +170,26 @@
     if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
+    // Without a deadline, a request that never settles keeps the splash skeleton
+    // on screen forever: the boot sequence awaits /config, so a stalled socket on
+    // a slow shared host looks exactly like a broken site.
+    const controller = new AbortController();
+    const timeoutMs = 15000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response;
     try {
-      response = await fetch(`${API_ROOT}${path}`, { ...options, headers });
-    } catch {
-      const error = new Error('دسترسی به سرور ممکن نیست. اتصال اینترنت را بررسی کنید.');
-      error.code = 'NETWORK_ERROR';
-      throw error;
+      response = await fetch(`${API_ROOT}${path}`, { ...options, headers, signal: options.signal || controller.signal });
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        const timeout = new Error('سرور پاسخ نداد. اتصال را بررسی کنید و صفحه را دوباره باز کنید.');
+        timeout.code = 'NETWORK_TIMEOUT';
+        throw timeout;
+      }
+      const network = new Error('دسترسی به سرور ممکن نیست. اتصال اینترنت را بررسی کنید.');
+      network.code = 'NETWORK_ERROR';
+      throw network;
+    } finally {
+      clearTimeout(timer);
     }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -2328,12 +2341,12 @@
   });
 
   async function initialize() {
-    rememberInviteCode();
     try {
+      rememberInviteCode();
       const tasks = [api('/config')];
       if (state.token) tasks.push(api('/me').catch(() => null));
       const [config, me] = await Promise.all(tasks);
-      state.config = config;
+      state.config = config || state.config;
       const siteName = 'Vizosten';
       document.title = 'Vizosten | ویزوستن';
       const brand = $('.header-brand-center strong');
