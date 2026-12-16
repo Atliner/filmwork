@@ -18,8 +18,11 @@
     --amber: #ffb800;
     --hairline: rgba(255,255,255,.09);
     --hairline-strong: rgba(255,255,255,.15);
-    --safe-top: env(safe-area-inset-top, 0px);
-    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    /* Android WebView does not reliably implement CSS safe-area env() values
+       for edge-to-edge Activity windows. MainActivity supplies native insets;
+       browser/PWA builds fall back to the platform env() values. */
+    --safe-top: var(--native-safe-top, env(safe-area-inset-top, 0px));
+    --safe-bottom: var(--native-safe-bottom, env(safe-area-inset-bottom, 0px));
   }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html { background: var(--canvas); scroll-behavior: smooth; }
@@ -61,8 +64,11 @@
 
 @layer components {
   .sr-only { position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important; }
-  .skip-link { position:fixed;z-index:1000;top:calc(8px + var(--safe-top));right:12px;transform:translateY(-150%);background:#fff;color:#000;padding:8px 14px;border-radius:999px;font-weight:800;transition:transform .2s; }
-  .skip-link:focus { transform:translateY(0); }
+  /* Hidden until keyboard focus. Visibility is an extra guard against WebView's
+     initial focus restoring this link onscreen; translate also clears its own
+     height AND the native safe-top offset. */
+  .skip-link { position:fixed;z-index:1000;top:calc(8px + var(--safe-top));right:12px;transform:translateY(-320%);visibility:hidden;background:#fff;color:#000;padding:8px 14px;border-radius:999px;font-weight:800;transition:transform .2s,visibility .2s; }
+  .skip-link:focus-visible { transform:translateY(0);visibility:visible; }
   .page-shell { width:min(1200px, calc(100% - 32px)); margin-inline:auto; }
   /* The single master image, heavily blurred, supplies the page's ambient light
      on every screen size; no second artwork is loaded. */

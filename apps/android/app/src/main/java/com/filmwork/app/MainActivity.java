@@ -45,6 +45,13 @@ public final class MainActivity extends Activity {
   private boolean playerOpen;
   private boolean crashReportShown;
   private AppUpdater updater;
+  // Android WebView does not reliably populate CSS env(safe-area-inset-*) on
+  // edge-to-edge windows. Keep the real system-bar insets in CSS px and expose
+  // them to the page so its header and dock stop underneath the system icons.
+  private int safeTopCssPx;
+  private int safeBottomCssPx;
+  private int safeLeftCssPx;
+  private int safeRightCssPx;
   private final Runnable dismissSplash = () -> {
     if (splashDismissed || splash == null) return;
     splashDismissed = true;
@@ -80,29 +87,40 @@ public final class MainActivity extends Activity {
     // non-zero in a WebView when the viewport is `cover` AND the view keeps its
     // insets, so they are deliberately NOT consumed here.
     root.setOnApplyWindowInsetsListener((view, insets) -> {
-      int left, top, right, bottom;
+      int left, top, right, bottom, keyboard;
+      float density = getResources().getDisplayMetrics().density;
       if (Build.VERSION.SDK_INT >= 30) {
-        Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-        left = safe.left; top = safe.top; right = safe.right; bottom = safe.bottom;
+        Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+        Insets ime = insets.getInsets(WindowInsets.Type.ime());
+        left = bars.left; top = bars.top; right = bars.right; bottom = bars.bottom;
+        // Keep navigation-bar clearance separate from the keyboard. Previously
+        // querying systemBars|displayCutout|ime into one Insets object made
+        // bottom equal the keyboard height, so the keyboard delta became zero.
+        keyboard = Math.max(0, ime.bottom - bottom);
       } else {
-        left = insets.getSystemWindowInsetLeft(); top = insets.getSystemWindowInsetTop();
-        right = insets.getSystemWindowInsetRight(); bottom = insets.getSystemWindowInsetBottom();
+        left = Math.max(insets.getSystemWindowInsetLeft(), insets.getStableInsetLeft());
+        top = Math.max(insets.getSystemWindowInsetTop(), insets.getStableInsetTop());
+        right = Math.max(insets.getSystemWindowInsetRight(), insets.getStableInsetRight());
+        bottom = insets.getStableInsetBottom();
+        keyboard = Math.max(0, insets.getSystemWindowInsetBottom() - bottom);
         if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
           left = Math.max(left, insets.getDisplayCutout().getSafeInsetLeft());
           top = Math.max(top, insets.getDisplayCutout().getSafeInsetTop());
           right = Math.max(right, insets.getDisplayCutout().getSafeInsetRight());
           bottom = Math.max(bottom, insets.getDisplayCutout().getSafeInsetBottom());
+          keyboard = Math.max(0, insets.getSystemWindowInsetBottom() - bottom);
         }
       }
+      safeLeftCssPx = Math.round(left / density);
+      safeTopCssPx = Math.round(top / density);
+      safeRightCssPx = Math.round(right / density);
+      safeBottomCssPx = Math.round(bottom / density);
       // Bars stay overlapped so the glass header and floating dock sit behind
-      // them, exactly like Telegram. Only the keyboard moves the content: it gets
-      // the bottom inset, the system bars get nothing (CSS owns those).
-      int keyboard = 0;
-      if (Build.VERSION.SDK_INT >= 30) {
-        keyboard = Math.max(0, insets.getInsets(WindowInsets.Type.ime()).bottom - bottom);
-      }
+      // them, exactly like Telegram. Only the keyboard moves the content; the
+      // actual system-bar safe areas are passed to CSS in CSS pixels.
       content.setPadding(left, 0, right, keyboard);
-      return insets; // never consume: CSS reads the safe-area values itself
+      applySafeAreaToWebView();
+      return insets; // never consume: safe areas remain available to the page
     });
 
     appHost = Uri.parse(BuildConfig.APP_URL).getHost();
@@ -132,6 +150,7 @@ public final class MainActivity extends Activity {
         return true;
       }
       @Override public void onPageFinished(WebView view, String url) {
+        applySafeAreaToWebView();
         if (!splashDismissed) {
           handler.removeCallbacks(dismissSplash);
           handler.postDelayed(dismissSplash, Math.max(0, MIN_SPLASH_MS - (SystemClock.uptimeMillis() - splashStarted)));
@@ -149,6 +168,17 @@ public final class MainActivity extends Activity {
     splashStarted = SystemClock.uptimeMillis();
     handler.postDelayed(dismissSplash, MAX_SPLASH_MS);
     if (state == null) webView.loadUrl(BuildConfig.APP_URL); else webView.restoreState(state);
+  }
+
+  private void applySafeAreaToWebView() {
+    if (webView == null) return;
+    String js = "(function(){var s=document.documentElement.style;"
+        + "s.setProperty('--native-safe-top','" + safeTopCssPx + "px');"
+        + "s.setProperty('--native-safe-bottom','" + safeBottomCssPx + "px');"
+        + "s.setProperty('--native-safe-left','" + safeLeftCssPx + "px');"
+        + "s.setProperty('--native-safe-right','" + safeRightCssPx + "px');"
+        + "})();";
+    webView.evaluateJavascript(js, null);
   }
 
   private void installPlayerBridge() {

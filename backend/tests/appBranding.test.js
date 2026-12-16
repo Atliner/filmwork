@@ -18,7 +18,7 @@ test('Vizosten browser and PWA branding reference shipped assets', () => {
   assert.doesNotMatch(header, /<img\b/);
   assert.doesNotMatch(html, /سینمای شخصی شما/);
   const worker = read('frontend/sw.js');
-  for (const asset of ['/styles.css?v=28', '/app.js?v=30', '/boot.js?v=4']) {
+  for (const asset of ['/styles.css?v=29', '/app.js?v=30', '/boot.js?v=4']) {
     assert.ok(html.includes(asset));
     assert.ok(worker.includes(asset));
   }
@@ -33,6 +33,7 @@ test('Vizosten browser and PWA branding reference shipped assets', () => {
 
 test('native Android draws edge to edge under the system bars, like Telegram', () => {
   const activity = read('apps/android/app/src/main/java/com/filmwork/app/MainActivity.java');
+  const css = read('frontend/tailwind.css');
   // Padding the WebView out of the status/navigation bars left two flat black
   // strips: the page never reached the edge and CSS never saw a safe-area inset.
   // The bars must now be overlapped, with the insets handed to CSS instead.
@@ -40,8 +41,14 @@ test('native Android draws edge to edge under the system bars, like Telegram', (
   assert.doesNotMatch(activity, /return WindowInsets\.CONSUMED/, 'consuming the insets hides them from env(safe-area-inset-*)');
   assert.doesNotMatch(activity, /consumeSystemWindowInsets\(\)/);
   assert.match(activity, /return insets; \/\/ never consume/);
-  // The keyboard is the only thing allowed to shrink the layout.
-  assert.match(activity, /getInsets\(WindowInsets\.Type\.ime\(\)\)\.bottom - bottom/);
+  // Native system bars reach CSS as safe-area values; keyboard height is
+  // computed separately so IME padding cannot swallow the navigation inset.
+  assert.match(activity, /getInsets\(WindowInsets\.Type\.systemBars\(\) \| WindowInsets\.Type\.displayCutout\(\)\)/);
+  assert.match(activity, /Math\.max\(0, ime\.bottom - bottom\)/);
+  assert.match(activity, /--native-safe-top/);
+  assert.match(activity, /--native-safe-bottom/);
+  assert.match(css, /--safe-top: var\(--native-safe-top, env\(safe-area-inset-top, 0px\)\)/);
+  assert.match(css, /--safe-bottom: var\(--native-safe-bottom, env\(safe-area-inset-bottom, 0px\)\)/);
   assert.match(activity, /MAX_SPLASH_MS = 3500/);
   // No debug chip floats over the artwork any more.
   assert.doesNotMatch(activity, /diagnostics\.setText\("عیب‌یابی"\)/);
@@ -57,6 +64,8 @@ test('a failing emulator run can never cost the release its APKs', () => {
   const emulator = workflow.indexOf('name: Exercise native playback on Android emulator');
   assert.ok(build > 0 && emulator > 0, 'both steps must exist');
   assert.ok(build < emulator, 'assembleRelease must run before the emulator, so an emulator failure cannot take the APKs with it');
+  assert.match(workflow, /build_desktop:[\s\S]*?default: false/);
+  assert.match(workflow, /windows:\s+if: \$\{\{ inputs\.build_desktop \}\}/);
   // The UI test is not part of the release gate any more: a layout assertion that
   // depends on a simulated status bar must not block shipping.
   assert.doesNotMatch(read('apps/android/run-release-test.sh'), /NativeEdgeToEdgeTest/);
@@ -76,6 +85,10 @@ test('the top bar and the dock reach the screen edges', () => {
   assert.match(css, /\.floating-dock \{[^}]*padding:6px 12px calc\(6px \+ var\(--safe-bottom\)\);/);
   // Body must not double the header's inset.
   assert.match(css, /padding-top: 0;\n    padding-left: env\(safe-area-inset-left, 0px\)/);
+  // The skip link used to peek into the status area because -150% did not
+  // account for its safe-top offset; it is hidden except during keyboard focus.
+  assert.match(css, /\.skip-link[^}]*visibility:hidden/);
+  assert.match(css, /\.skip-link:focus-visible[^}]*visibility:visible/);
   // Content clearance for the dock moved to <main> so heroes can stay full-bleed.
   assert.match(css, /main \{ padding-bottom: calc\(96px \+ var\(--safe-bottom\)\); \}/);
 });
@@ -122,10 +135,10 @@ test('health reports which build is running', () => {
   // the booted build id and the asset versions the running process serves.
   const server = read('backend/server.js');
   assert.match(server, /build:\s*\{\s*id: BUILD_ID/);
-  assert.match(server, /assetVersions: \{ styles: 28, app: 30, boot: 4 \}/);
+  assert.match(server, /assetVersions: \{ styles: 29, app: 30, boot: 4 \}/);
   // The ids must match what index.html actually asks for, or the marker lies.
   const html = read('frontend/index.html');
-  assert.match(html, /\/styles\.css\?v=28/);
+  assert.match(html, /\/styles\.css\?v=29/);
   assert.match(html, /\/app\.js\?v=30/);
   assert.match(html, /\/boot\.js\?v=4/);
 });

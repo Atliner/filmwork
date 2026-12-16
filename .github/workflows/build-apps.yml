@@ -7,6 +7,11 @@ on:
         description: Public HTTPS site URL
         required: true
         type: string
+      build_desktop:
+        description: Also build the Windows desktop app
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -147,6 +152,7 @@ jobs:
           script: cd apps/android && ./run-release-test.sh
 
   windows:
+    if: ${{ inputs.build_desktop }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
