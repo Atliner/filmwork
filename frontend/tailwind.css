@@ -90,22 +90,24 @@
      status bar, or posters scroll right under the clock and the icons vanish
      against bright artwork. This strip stays put and fades in with the scroll. */
   .status-veil { position:fixed;top:0;left:0;right:0;height:var(--safe-top);z-index:39;pointer-events:none;
-    background:linear-gradient(180deg,rgba(8,8,13,.96),rgba(8,8,13,.72));
-    -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
+    /* Keep the system status area legible without painting a near-opaque black
+       strip over the image; Android's own contrast scrim is disabled natively. */
+    background:linear-gradient(180deg,rgba(8,8,13,.48),rgba(8,8,13,.24));
+    -webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%);
     opacity:0;transition:opacity .24s ease; }
   .site-header.is-hidden ~ .status-veil, body.is-scrolled .status-veil { opacity:1; }
   /* Solid state once the page scrolls: same pane, more density, so the title and
      the status-bar clock both stay readable over artwork. */
-  .site-header.is-solid { background:linear-gradient(180deg,rgba(10,10,13,.97),rgba(10,10,13,.90));
-    box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 12px 34px -20px rgba(0,0,0,.95); }
+  .site-header.is-solid { background:linear-gradient(180deg,rgba(10,10,13,.68),rgba(10,10,13,.52));
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 12px 34px -20px rgba(0,0,0,.76); }
   @media (prefers-reduced-motion:reduce) { .site-header { transition:none; } }
   /* Telegram's top bar is not a strip beside the status bar: the same glass pane
      continues behind it, so the clock and the title sit on one surface. The
      extra padding-top is the height of that pane's share above the icons. */
   .site-header { position:sticky;top:0;z-index:40;height:calc(72px + var(--safe-top));
     padding-top:var(--safe-top);
-    background:linear-gradient(180deg,rgba(14,14,18,.92),rgba(10,10,13,.72));
-    -webkit-backdrop-filter:blur(26px) saturate(180%);backdrop-filter:blur(26px) saturate(180%);
+    background:linear-gradient(180deg,rgba(14,14,18,.58),rgba(10,10,13,.40));
+    -webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);
     border-bottom:1px solid rgba(255,255,255,.07);
     box-shadow:0 1px 0 rgba(255,255,255,.045) inset,0 10px 30px -18px rgba(0,0,0,.9); }
   /* The gradient fades out only on the tall desktop bar, which is opaque already. */
@@ -187,8 +189,8 @@
      way Telegram's tab bar does, instead of floating 12px above a black gap. */
   .floating-dock { position:fixed;z-index:60;right:50%;bottom:0;transform:translateX(50%);width:min(96vw,430px);height:calc(70px + var(--safe-bottom));padding:6px 12px calc(6px + var(--safe-bottom));align-items:center;display:grid;grid-template-columns:repeat(4,1fr);
     border:1px solid rgba(255,255,255,.12);border-radius:999px;
-    background:linear-gradient(180deg,rgba(32,32,38,.68),rgba(18,18,22,.80));
-    box-shadow:0 18px 48px rgba(0,0,0,.72),0 1px 0 rgba(255,255,255,.10) inset,0 -12px 32px -22px rgba(255,185,47,.30) inset;
+    background:linear-gradient(180deg,rgba(32,32,38,.46),rgba(18,18,22,.58));
+    box-shadow:0 18px 48px rgba(0,0,0,.48),0 1px 0 rgba(255,255,255,.14) inset,0 -12px 32px -22px rgba(255,185,47,.26) inset;
     backdrop-filter:blur(30px) saturate(200%);-webkit-backdrop-filter:blur(30px) saturate(200%); }
   .dock-item { position:relative;height:56px;border:0;background:none;border-radius:999px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#71717a;cursor:pointer;transition:.2s; }
   .dock-item svg { width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;transition:.2s; }
@@ -362,6 +364,8 @@
   .player-unavailable span { color:var(--subdued);font-size:12px;margin-top:7px; }
   .subtitle-overlay { position:absolute;z-index:4;bottom:74px;left:8%;right:8%;text-align:center;pointer-events:none;color:#fff;font-size:clamp(14px,2.2vw,24px);font-weight:700;line-height:1.65;white-space:pre-line;text-shadow:0 2px 3px #000,0 0 7px #000;background:rgba(0,0,0,.5);border-radius:7px;padding:2px 7px;width:max-content;max-width:84%;margin:auto;display:none; }
   .player-controls { position:absolute;z-index:7;inset:auto 0 0;padding:28px 14px 12px;background:linear-gradient(transparent,rgba(0,0,0,.95));opacity:0;transform:translateY(4px);transition:.2s; }
+  .player-shell:hover .player-controls,.player-shell.controls-visible .player-controls,.player-shell:focus-within .player-controls { opacity:1;transform:none; }
+  .progress-row { display:2s; }
   .player-shell:hover .player-controls,.player-shell.controls-visible .player-controls,.player-shell:focus-within .player-controls { opacity:1;transform:none; }
   .progress-row { display:flex;align-items:center;gap:9px;direction:ltr; }
   .progress-row time { font:600 10px/1 ui-monospace,monospace;color:#d4d4d8;min-width:37px; }

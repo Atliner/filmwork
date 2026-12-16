@@ -467,7 +467,7 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
     build: {
       id: BUILD_ID,
       bootedAt: bootedAt.toISOString(),
-      assetVersions: { styles: 29, app: 30, boot: 4 },
+      assetVersions: { styles: 30, app: 30, boot: 4 },
     },
     database,
     bots,

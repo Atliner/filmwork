@@ -18,7 +18,7 @@ test('Vizosten browser and PWA branding reference shipped assets', () => {
   assert.doesNotMatch(header, /<img\b/);
   assert.doesNotMatch(html, /سینمای شخصی شما/);
   const worker = read('frontend/sw.js');
-  for (const asset of ['/styles.css?v=29', '/app.js?v=30', '/boot.js?v=4']) {
+  for (const asset of ['/styles.css?v=30', '/app.js?v=30', '/boot.js?v=4']) {
     assert.ok(html.includes(asset));
     assert.ok(worker.includes(asset));
   }
@@ -49,6 +49,14 @@ test('native Android draws edge to edge under the system bars, like Telegram', (
   assert.match(activity, /--native-safe-bottom/);
   assert.match(css, /--safe-top: var\(--native-safe-top, env\(safe-area-inset-top, 0px\)\)/);
   assert.match(css, /--safe-bottom: var\(--native-safe-bottom, env\(safe-area-inset-bottom, 0px\)\)/);
+  // Telegram disables the platform's automatic status/navigation contrast
+  // scrims and enables content into display cutouts. Without this, Android can
+  // put a black slab on top of the transparent window even when CSS is glassy.
+  assert.match(activity, /setStatusBarContrastEnforced\(false\)/);
+  assert.match(activity, /setNavigationBarContrastEnforced\(false\)/);
+  assert.match(activity, /LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS/);
+  assert.match(activity, /setStatusBarColor\(Color\.TRANSPARENT\)/);
+  assert.match(activity, /setNavigationBarColor\(Color\.TRANSPARENT\)/);
   assert.match(activity, /MAX_SPLASH_MS = 3500/);
   // No debug chip floats over the artwork any more.
   assert.doesNotMatch(activity, /diagnostics\.setText\("عیب‌یابی"\)/);
@@ -79,6 +87,9 @@ test('the top bar and the dock reach the screen edges', () => {
   assert.match(css, /padding-top:var\(--safe-top\);/);
   // Telegram's bar gets denser once content slides under it.
   assert.match(css, /\.site-header\.is-solid \{/);
+  assert.match(css, /background:linear-gradient\(180deg,rgba\(10,10,13,\.68\),rgba\(10,10,13,\.52\)\)/);
+  assert.match(css, /background:linear-gradient\(180deg,rgba\(14,14,18,\.58\),rgba\(10,10,13,\.40\)\)/);
+  assert.match(css, /rgba\(8,8,13,\.48\),rgba\(8,8,13,\.24\)/);
   assert.match(read('frontend/app.js'), /header\.classList\.toggle\('is-solid', y > 24\)/);
   // The dock sits on the gesture bar instead of floating above a black band.
   assert.match(css, /\.floating-dock \{[^}]*bottom:0;/);
@@ -135,10 +146,10 @@ test('health reports which build is running', () => {
   // the booted build id and the asset versions the running process serves.
   const server = read('backend/server.js');
   assert.match(server, /build:\s*\{\s*id: BUILD_ID/);
-  assert.match(server, /assetVersions: \{ styles: 29, app: 30, boot: 4 \}/);
+  assert.match(server, /assetVersions: \{ styles: 30, app: 30, boot: 4 \}/);
   // The ids must match what index.html actually asks for, or the marker lies.
   const html = read('frontend/index.html');
-  assert.match(html, /\/styles\.css\?v=29/);
+  assert.match(html, /\/styles\.css\?v=30/);
   assert.match(html, /\/app\.js\?v=30/);
   assert.match(html, /\/boot\.js\?v=4/);
 });
