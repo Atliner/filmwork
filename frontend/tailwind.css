@@ -96,6 +96,9 @@
     -webkit-backdrop-filter:blur(18px) saturate(160%);backdrop-filter:blur(18px) saturate(160%);
     opacity:0;transition:opacity .24s ease; }
   .site-header.is-hidden ~ .status-veil, body.is-scrolled .status-veil { opacity:1; }
+  /* Android draws the physical-edge fades in the native root view; do not stack
+     this older web-only veil on top of the native gradient. */
+  html.native-system-bar-gradients .status-veil { display:none; }
   /* Solid state once the page scrolls: same pane, more density, so the title and
      the status-bar clock both stay readable over artwork. */
   .site-header.is-solid { background:linear-gradient(180deg,rgba(10,10,13,.68),rgba(10,10,13,.52));
@@ -110,6 +113,11 @@
     -webkit-backdrop-filter:blur(24px) saturate(180%);backdrop-filter:blur(24px) saturate(180%);
     border-bottom:1px solid rgba(255,255,255,.07);
     box-shadow:0 1px 0 rgba(255,255,255,.045) inset,0 10px 30px -18px rgba(0,0,0,.9); }
+  /* The native top-edge gradient already darkens the status area. Lower the
+     WebView header's fill only in Android so the two layers do not compound
+     into the same opaque strip that the protection gradient is replacing. */
+  html.native-system-bar-gradients .site-header { background:linear-gradient(180deg,rgba(14,14,18,.30),rgba(10,10,13,.20)); }
+  html.native-system-bar-gradients .site-header.is-solid { background:linear-gradient(180deg,rgba(10,10,13,.56),rgba(10,10,13,.38)); }
   /* The gradient fades out only on the tall desktop bar, which is opaque already. */
   .header-inner { height:64px;display:flex;align-items:center;justify-content:space-between; }
   .brand { display:flex;align-items:center;gap:10px;background:none;border:0;padding:0;cursor:pointer;direction:ltr; }

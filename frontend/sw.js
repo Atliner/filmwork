@@ -1,6 +1,6 @@
 /* Cache only the offline shell; never cache API responses or account data. */
-const CACHE = 'vizosten-shell-v34';
-const SHELL = ['/', '/manifest.webmanifest', '/campaign-date.js?v=1', '/styles.css?v=30', '/boot.js?v=4', '/app.js?v=30', '/favicon.ico', '/icons/splash.jpg', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-180.png', '/icons/ambient.jpg'];
+const CACHE = 'vizosten-shell-v35';
+const SHELL = ['/', '/manifest.webmanifest', '/campaign-date.js?v=1', '/styles.css?v=31', '/boot.js?v=4', '/app.js?v=30', '/favicon.ico', '/icons/splash.jpg', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/icon-180.png', '/icons/ambient.jpg'];
 const SHELL_PATHS = new Set(SHELL.map((path) => new URL(path, self.location.origin).pathname));
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -4,7 +4,9 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Insets;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -14,7 +16,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.Window;
 import android.webkit.WebChromeClient;
@@ -26,6 +27,10 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import org.json.JSONArray;
@@ -45,6 +50,8 @@ public final class MainActivity extends Activity {
   private boolean playerOpen;
   private boolean crashReportShown;
   private AppUpdater updater;
+  private SystemBarGradientView topBarGradient;
+  private SystemBarGradientView bottomBarGradient;
   // Android WebView does not reliably populate CSS env(safe-area-inset-*) on
   // edge-to-edge windows. Keep the real system-bar insets in CSS px and expose
   // them to the page so its header and dock stop underneath the system icons.
@@ -52,6 +59,10 @@ public final class MainActivity extends Activity {
   private int safeBottomCssPx;
   private int safeLeftCssPx;
   private int safeRightCssPx;
+  private int injectedSafeTopCssPx = Integer.MIN_VALUE;
+  private int injectedSafeBottomCssPx = Integer.MIN_VALUE;
+  private int injectedSafeLeftCssPx = Integer.MIN_VALUE;
+  private int injectedSafeRightCssPx = Integer.MIN_VALUE;
   private final Runnable dismissSplash = () -> {
     if (splashDismissed || splash == null) return;
     splashDismissed = true;
@@ -66,11 +77,12 @@ public final class MainActivity extends Activity {
     getWindow().setNavigationBarColor(Color.TRANSPARENT);
     if (Build.VERSION.SDK_INT >= 29) {
       // Android otherwise draws its own contrast scrim over the transparent
-      // status bar, which becomes the flat black band visible in screenshots.
+      // bars, which becomes a second dark band beneath our gradients.
       getWindow().setStatusBarContrastEnforced(false);
       getWindow().setNavigationBarContrastEnforced(false);
     }
     if (Build.VERSION.SDK_INT >= 28) {
+      getWindow().setNavigationBarDividerColor(Color.TRANSPARENT);
       WindowManager.LayoutParams attrs = getWindow().getAttributes();
       attrs.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
           ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
@@ -78,9 +90,8 @@ public final class MainActivity extends Activity {
       getWindow().setAttributes(attrs);
     }
     applyGlassBars(getWindow());
-    if (Build.VERSION.SDK_INT >= 30) {
-      getWindow().setDecorFitsSystemWindows(false);
-    } else {
+    WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+    if (Build.VERSION.SDK_INT < 30) {
       getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
           | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
@@ -89,50 +100,40 @@ public final class MainActivity extends Activity {
     root.setBackgroundColor(Color.rgb(8, 8, 13));
     FrameLayout content = new FrameLayout(this);
     root.addView(content, new FrameLayout.LayoutParams(-1, -1));
-    // Telegram-style bars: the page runs edge to edge *under* the status and
-    // navigation bars, and the site's own glass header/dock paint behind them.
-    //
-    // Padding the WebView out of the system bars (what this did before) painted
-    // two flat #08080d strips above and below the site — the simple black bands
-    // in the screenshot — because nothing but the window background was there.
-    // The insets are handed to CSS instead: env(safe-area-inset-*) is only
-    // non-zero in a WebView when the viewport is `cover` AND the view keeps its
-    // insets, so they are deliberately NOT consumed here.
-    root.setOnApplyWindowInsetsListener((view, insets) -> {
-      int left, top, right, bottom, keyboard;
+    // Native Views own the system-bar edge gradients: they sit above the
+    // scrollable WebView, stay pinned to the physical display edges, and never
+    // consume touches. CSS continues to own the page's own header and dock.
+    topBarGradient = new SystemBarGradientView(this, true);
+    bottomBarGradient = new SystemBarGradientView(this, false);
+    root.addView(topBarGradient, new FrameLayout.LayoutParams(-1, dp(76), Gravity.TOP));
+    root.addView(bottomBarGradient, new FrameLayout.LayoutParams(-1, dp(120), Gravity.BOTTOM));
+
+    ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+      int barsType = WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout();
+      Insets visibleBars = insets.getInsets(barsType);
+      Insets stableBars = insets.getInsetsIgnoringVisibility(barsType);
+      Insets safe = Insets.max(visibleBars, stableBars);
+      Insets navigation = Insets.max(
+          insets.getInsets(WindowInsetsCompat.Type.navigationBars()),
+          insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()));
+      Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
       float density = getResources().getDisplayMetrics().density;
-      if (Build.VERSION.SDK_INT >= 30) {
-        Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-        Insets ime = insets.getInsets(WindowInsets.Type.ime());
-        left = bars.left; top = bars.top; right = bars.right; bottom = bars.bottom;
-        // Keep navigation-bar clearance separate from the keyboard. Previously
-        // querying systemBars|displayCutout|ime into one Insets object made
-        // bottom equal the keyboard height, so the keyboard delta became zero.
-        keyboard = Math.max(0, ime.bottom - bottom);
-      } else {
-        left = Math.max(insets.getSystemWindowInsetLeft(), insets.getStableInsetLeft());
-        top = Math.max(insets.getSystemWindowInsetTop(), insets.getStableInsetTop());
-        right = Math.max(insets.getSystemWindowInsetRight(), insets.getStableInsetRight());
-        bottom = insets.getStableInsetBottom();
-        keyboard = Math.max(0, insets.getSystemWindowInsetBottom() - bottom);
-        if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
-          left = Math.max(left, insets.getDisplayCutout().getSafeInsetLeft());
-          top = Math.max(top, insets.getDisplayCutout().getSafeInsetTop());
-          right = Math.max(right, insets.getDisplayCutout().getSafeInsetRight());
-          bottom = Math.max(bottom, insets.getDisplayCutout().getSafeInsetBottom());
-          keyboard = Math.max(0, insets.getSystemWindowInsetBottom() - bottom);
-        }
-      }
-      safeLeftCssPx = Math.round(left / density);
-      safeTopCssPx = Math.round(top / density);
-      safeRightCssPx = Math.round(right / density);
-      safeBottomCssPx = Math.round(bottom / density);
-      // Bars stay overlapped so the glass header and floating dock sit behind
-      // them, exactly like Telegram. Only the keyboard moves the content; the
-      // actual system-bar safe areas are passed to CSS in CSS pixels.
-      content.setPadding(left, 0, right, keyboard);
+      int keyboard = Math.max(0, ime.bottom - navigation.bottom);
+      boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+          || ime.bottom > navigation.bottom + dp(80) || keyboard > 0;
+
+      safeLeftCssPx = Math.round(safe.left / density);
+      safeTopCssPx = Math.round(safe.top / density);
+      safeRightCssPx = Math.round(safe.right / density);
+      safeBottomCssPx = Math.round(navigation.bottom / density);
+
+      // Keep the WebView edge-to-edge; only landscape cutout sides and the IME
+      // receive layout padding. Status/navigation insets are used by the native
+      // gradients and exposed to CSS for its own controls, but are not consumed.
+      content.setPadding(safe.left, 0, safe.right, keyboard);
+      updateGradientInsets(safe.top, navigation.bottom, imeVisible);
       applySafeAreaToWebView();
-      return insets; // never consume: safe areas remain available to the page
+      return insets;
     });
 
     appHost = Uri.parse(BuildConfig.APP_URL).getHost();
@@ -162,6 +163,8 @@ public final class MainActivity extends Activity {
         return true;
       }
       @Override public void onPageFinished(WebView view, String url) {
+        injectedSafeTopCssPx = injectedSafeBottomCssPx = Integer.MIN_VALUE;
+        injectedSafeLeftCssPx = injectedSafeRightCssPx = Integer.MIN_VALUE;
         applySafeAreaToWebView();
         if (!splashDismissed) {
           handler.removeCallbacks(dismissSplash);
@@ -174,17 +177,46 @@ public final class MainActivity extends Activity {
     // poster. A Telegram-like app has no debug chrome on screen: the report moved
     // to a long-press on the header brand, which the page reports to us.
     splash = createSplash();
-    content.addView(splash, new FrameLayout.LayoutParams(-1, -1));
+    // Splash stays above the edge gradients; after it leaves, the gradients
+    // protect only the app content beneath the native status/navigation icons.
+    root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
     setContentView(root);
-    root.requestApplyInsets();
+    ViewCompat.requestApplyInsets(root);
     splashStarted = SystemClock.uptimeMillis();
     handler.postDelayed(dismissSplash, MAX_SPLASH_MS);
     if (state == null) webView.loadUrl(BuildConfig.APP_URL); else webView.restoreState(state);
   }
 
+  private int dp(int value) {
+    return Math.round(value * getResources().getDisplayMetrics().density);
+  }
+
+  private void updateGradientInsets(int statusBarInsetPx, int navigationBarInsetPx, boolean imeVisible) {
+    if (topBarGradient == null || bottomBarGradient == null) return;
+    setGradientHeight(topBarGradient, statusBarInsetPx + dp(40));
+    setGradientHeight(bottomBarGradient, navigationBarInsetPx + dp(72));
+    // Never put a dark fade over the keyboard or the focused composer/input.
+    bottomBarGradient.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
+  }
+
+  private static void setGradientHeight(View view, int height) {
+    FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) view.getLayoutParams();
+    if (params != null && params.height != height) {
+      params.height = height;
+      view.setLayoutParams(params);
+    }
+  }
+
   private void applySafeAreaToWebView() {
     if (webView == null) return;
-    String js = "(function(){var s=document.documentElement.style;"
+    if (injectedSafeTopCssPx == safeTopCssPx && injectedSafeBottomCssPx == safeBottomCssPx
+        && injectedSafeLeftCssPx == safeLeftCssPx && injectedSafeRightCssPx == safeRightCssPx) return;
+    injectedSafeTopCssPx = safeTopCssPx;
+    injectedSafeBottomCssPx = safeBottomCssPx;
+    injectedSafeLeftCssPx = safeLeftCssPx;
+    injectedSafeRightCssPx = safeRightCssPx;
+    String js = "(function(){var root=document.documentElement;var s=root.style;"
+        + "root.classList.add('native-system-bar-gradients');"
         + "s.setProperty('--native-safe-top','" + safeTopCssPx + "px');"
         + "s.setProperty('--native-safe-bottom','" + safeBottomCssPx + "px');"
         + "s.setProperty('--native-safe-left','" + safeLeftCssPx + "px');"
@@ -325,9 +357,9 @@ public final class MainActivity extends Activity {
   }
 
   /**
-   * Telegram-style bars: both are fully transparent so the page's own glass
-   * header and dock show through, with light icons so they stay readable over
-   * dark artwork. On Android 11+ the system also stops dimming the bars itself.
+   * Transparent, edge-to-edge system bars with light native icons. The two
+   * protection gradients are separate root-level Views so they fade over the
+   * WebView content without changing system-bar hit testing.
    */
   private void applyGlassBars(Window window) {
     if (Build.VERSION.SDK_INT >= 30) {
@@ -407,6 +439,44 @@ public final class MainActivity extends Activity {
 
     stage.addView(column, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
     return stage;
+  }
+
+  /**
+   * Lightweight, touch-transparent edge protection. The shader is rebuilt only
+   * when the view size changes (rotation/inset changes), never while scrolling.
+   */
+  private static final class SystemBarGradientView extends View {
+    private static final int EDGE = Color.rgb(8, 17, 28);
+    private static final float[] STOPS = {0f, .40f, .72f, 1f};
+    private final boolean top;
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    SystemBarGradientView(Activity activity, boolean top) {
+      super(activity);
+      this.top = top;
+      setBackgroundColor(Color.TRANSPARENT);
+      setClickable(false);
+      setFocusable(false);
+      setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+      super.onSizeChanged(width, height, oldWidth, oldHeight);
+      if (width <= 0 || height <= 0) { paint.setShader(null); return; }
+      int[] colors = top
+          ? new int[]{Color.argb(164, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE)),
+              Color.argb(112, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE)),
+              Color.argb(42, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE)), Color.TRANSPARENT}
+          : new int[]{Color.TRANSPARENT,
+              Color.argb(30, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE)),
+              Color.argb(92, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE)),
+              Color.argb(164, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE))};
+      paint.setShader(new LinearGradient(0, 0, 0, height, colors, STOPS, Shader.TileMode.CLAMP));
+    }
+
+    @Override protected void onDraw(android.graphics.Canvas canvas) {
+      if (paint.getShader() != null) canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
+    }
   }
 
   @Override protected void onResume() {
