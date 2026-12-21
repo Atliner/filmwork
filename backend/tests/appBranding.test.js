@@ -18,7 +18,7 @@ test('Vizosten browser and PWA branding reference shipped assets', () => {
   assert.doesNotMatch(header, /<img\b/);
   assert.doesNotMatch(html, /سینمای شخصی شما/);
   const worker = read('frontend/sw.js');
-  for (const asset of ['/styles.css?v=33', '/app.js?v=31', '/boot.js?v=4']) {
+  for (const asset of ['/styles.css?v=34', '/app.js?v=31', '/boot.js?v=4']) {
     assert.ok(html.includes(asset));
     assert.ok(worker.includes(asset));
   }
@@ -60,7 +60,8 @@ test('native Android draws edge to edge under the system bars, like Telegram', (
   assert.match(activity, /native-android-system-bars/);
   assert.match(activity, /NavigationBarFadeView/);
   assert.match(activity, /updateNavigationBarFade\(navigation\.bottom, imeVisible\)/);
-  assert.match(activity, /Color\.argb\(122, r, g, b\)/);
+  assert.match(activity, /Color\.argb\(82, r, g, b\)/);
+  assert.match(activity, /navigationBarFade\.setVisibility\(height == 0 \|\| imeIsVisible \? View\.GONE : View\.VISIBLE\)/);
   assert.match(activity, /setClickable\(false\)/);
   // Telegram disables the platform's automatic status/navigation contrast
   // scrims and enables content into display cutouts. Without this, Android can
@@ -105,12 +106,14 @@ test('fixed system-edge fades unify the system bars with the site chrome', () =>
   assert.match(css, /linear-gradient\(180deg,rgba\(8,17,28,\.68\) 0%,/);
   assert.match(css, /\.system-edge-fade--bottom \{ bottom:0;height:calc\(var\(--safe-bottom\) \+ 184px\)/);
   assert.match(css, /html\.native-android-system-bars \.system-edge-fade--bottom \{ bottom:var\(--safe-bottom\);height:184px/);
-  assert.match(css, /linear-gradient\(0deg,rgba\(8,17,28,\.48\) 0%,/);
+  assert.match(css, /linear-gradient\(0deg,rgba\(8,17,28,\.32\) 0%,/);
   assert.match(css, /html\.native-ime-visible \.system-edge-fade--bottom \{ display:none; \}/);
   assert.match(css, /\.site-header \{ position:sticky;top:0;z-index:40/);
   assert.match(css, /padding-top:var\(--safe-top\);background:transparent/);
   assert.doesNotMatch(css, /\.site-header[^}]*backdrop-filter:blur/);
-  assert.match(css, /\.floating-dock[^}]*background:transparent/);
+  assert.match(css, /\.floating-dock[^}]*bottom:calc\(var\(--safe-bottom\) \+ 8px\)/);
+  assert.match(css, /\.floating-dock[^}]*border-radius:999px/);
+  assert.match(css, /\.floating-dock[^}]*background:linear-gradient\(180deg,rgba\(37,45,58,\.98\),rgba\(27,34,45,\.98\)\)/);
   assert.match(css, /\.floating-dock[^}]*backdrop-filter:none/);
   assert.match(css, /\.dock-item \{[^}]*color:#bcc6d2/);
   assert.match(css, /\.dock-item span \{ font-size:10px;font-weight:700; \}/);
@@ -148,10 +151,10 @@ test('health reports which build is running', () => {
   // the booted build id and the asset versions the running process serves.
   const server = read('backend/server.js');
   assert.match(server, /build:\s*\{\s*id: BUILD_ID/);
-  assert.match(server, /assetVersions: \{ styles: 33, app: 31, boot: 4 \}/);
+  assert.match(server, /assetVersions: \{ styles: 34, app: 31, boot: 4 \}/);
   // The ids must match what index.html actually asks for, or the marker lies.
   const html = read('frontend/index.html');
-  assert.match(html, /\/styles\.css\?v=33/);
+  assert.match(html, /\/styles\.css\?v=34/);
   assert.match(html, /\/app\.js\?v=31/);
   assert.match(html, /\/boot\.js\?v=4/);
 });

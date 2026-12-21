@@ -136,7 +136,7 @@ public final class MainActivity extends Activity {
     appHost = Uri.parse(BuildConfig.APP_URL).getHost();
     webView = new WebView(this);
     webView.setBackgroundColor(Color.rgb(8, 8, 13));
-    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.14.5");
+    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.14.6");
     webView.getSettings().setJavaScriptEnabled(true);
     webView.getSettings().setDomStorageEnabled(true);
     webView.getSettings().setAllowFileAccess(false);
@@ -450,10 +450,12 @@ public final class MainActivity extends Activity {
       super.onSizeChanged(width, height, oldWidth, oldHeight);
       if (width <= 0 || height <= 0) { paint.setShader(null); return; }
       int r = Color.red(EDGE), g = Color.green(EDGE), b = Color.blue(EDGE);
+      // Keep Android's own bar surface transparent; this is only a soft navy
+      // fade behind its controls, not a separate opaque rectangle.
       int[] colors = {
-          Color.argb(122, r, g, b),
-          Color.argb(146, r, g, b),
-          Color.argb(174, r, g, b)
+          Color.argb(82, r, g, b),
+          Color.argb(112, r, g, b),
+          Color.argb(146, r, g, b)
       };
       float[] stops = {0f, .48f, 1f};
       paint.setShader(new LinearGradient(0, 0, 0, height, colors, stops, Shader.TileMode.CLAMP));
