@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -47,6 +50,7 @@ public final class MainActivity extends Activity {
   private boolean playerOpen;
   private boolean crashReportShown;
   private AppUpdater updater;
+  private NavigationBarFadeView navigationBarFade;
   // Android WebView does not reliably populate CSS env(safe-area-inset-*) on
   // edge-to-edge windows. Keep the real system-bar insets in CSS px and expose
   // them to the page so its header and dock stop underneath the system icons.
@@ -97,6 +101,11 @@ public final class MainActivity extends Activity {
     root.setBackgroundColor(Color.rgb(8, 8, 13));
     FrameLayout content = new FrameLayout(this);
     root.addView(content, new FrameLayout.LayoutParams(-1, -1));
+    // Extend the app's bottom fade into the actual native navigation inset.
+    // The CSS dock stops above this view; Android's own nav buttons are then
+    // drawn over it, so 3-button and gesture navigation share one surface.
+    navigationBarFade = new NavigationBarFadeView(this);
+    root.addView(navigationBarFade, new FrameLayout.LayoutParams(-1, 0, Gravity.BOTTOM));
     ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
       int barsType = WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout();
       Insets visibleBars = insets.getInsets(barsType);
@@ -119,6 +128,7 @@ public final class MainActivity extends Activity {
       // receive layout padding. Status/navigation insets are passed to the CSS
       // fades and safe-area-aware controls; they are not consumed here.
       content.setPadding(safe.left, 0, safe.right, keyboard);
+      updateNavigationBarFade(navigation.bottom, imeVisible);
       applySafeAreaToWebView();
       return insets;
     });
@@ -126,7 +136,7 @@ public final class MainActivity extends Activity {
     appHost = Uri.parse(BuildConfig.APP_URL).getHost();
     webView = new WebView(this);
     webView.setBackgroundColor(Color.rgb(8, 8, 13));
-    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.14.4");
+    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.14.5");
     webView.getSettings().setJavaScriptEnabled(true);
     webView.getSettings().setDomStorageEnabled(true);
     webView.getSettings().setAllowFileAccess(false);
@@ -175,6 +185,17 @@ public final class MainActivity extends Activity {
     if (state == null) webView.loadUrl(BuildConfig.APP_URL); else webView.restoreState(state);
   }
 
+  private void updateNavigationBarFade(int insetHeightPx, boolean imeIsVisible) {
+    if (navigationBarFade == null) return;
+    FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) navigationBarFade.getLayoutParams();
+    int height = Math.max(0, insetHeightPx);
+    if (params.height != height) {
+      params.height = height;
+      navigationBarFade.setLayoutParams(params);
+    }
+    navigationBarFade.setVisibility(height == 0 || imeIsVisible ? View.GONE : View.VISIBLE);
+  }
+
   private void applySafeAreaToWebView() {
     if (webView == null) return;
     if (injectedSafeTopCssPx == safeTopCssPx && injectedSafeBottomCssPx == safeBottomCssPx
@@ -186,6 +207,7 @@ public final class MainActivity extends Activity {
     injectedSafeRightCssPx = safeRightCssPx;
     injectedImeVisible = imeVisible;
     String js = "(function(){var root=document.documentElement;var s=root.style;"
+        + "root.classList.add('native-android-system-bars');"
         + "root.classList.toggle('native-ime-visible'," + imeVisible + ");"
         + "s.setProperty('--native-safe-top','" + safeTopCssPx + "px');"
         + "s.setProperty('--native-safe-bottom','" + safeBottomCssPx + "px');"
@@ -409,6 +431,37 @@ public final class MainActivity extends Activity {
 
     stage.addView(column, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
     return stage;
+  }
+
+  /** A small shader over only the native navigation inset, rebuilt on resize. */
+  private static final class NavigationBarFadeView extends View {
+    private static final int EDGE = Color.rgb(8, 17, 28);
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    NavigationBarFadeView(Activity activity) {
+      super(activity);
+      setBackgroundColor(Color.TRANSPARENT);
+      setClickable(false);
+      setFocusable(false);
+      setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+      super.onSizeChanged(width, height, oldWidth, oldHeight);
+      if (width <= 0 || height <= 0) { paint.setShader(null); return; }
+      int r = Color.red(EDGE), g = Color.green(EDGE), b = Color.blue(EDGE);
+      int[] colors = {
+          Color.argb(122, r, g, b),
+          Color.argb(146, r, g, b),
+          Color.argb(174, r, g, b)
+      };
+      float[] stops = {0f, .48f, 1f};
+      paint.setShader(new LinearGradient(0, 0, 0, height, colors, stops, Shader.TileMode.CLAMP));
+    }
+
+    @Override protected void onDraw(android.graphics.Canvas canvas) {
+      if (paint.getShader() != null) canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
+    }
   }
 
   @Override protected void onResume() {

@@ -88,6 +88,10 @@
     background:linear-gradient(180deg,rgba(8,17,28,.68) 0%,rgba(8,17,28,.47) 26%,rgba(8,17,28,.20) 62%,rgba(8,17,28,0) 100%); }
   .system-edge-fade--bottom { bottom:0;height:calc(var(--safe-bottom) + 184px);
     background:linear-gradient(0deg,rgba(8,17,28,.68) 0%,rgba(8,17,28,.48) 24%,rgba(8,17,28,.19) 65%,rgba(8,17,28,0) 100%); }
+  /* Android paints the native navigation-inset itself. Stop the CSS fade right
+     at its upper edge so the native continuation can blend without double-darkening. */
+  html.native-android-system-bars .system-edge-fade--bottom { bottom:var(--safe-bottom);height:184px;
+    background:linear-gradient(0deg,rgba(8,17,28,.48) 0%,rgba(8,17,28,.39) 24%,rgba(8,17,28,.16) 65%,rgba(8,17,28,0) 100%); }
   html.native-ime-visible .system-edge-fade--bottom { display:none; }
   /* The header stays put. Its background is transparent so the pinned top fade
      spans from the physical status-bar edge through the bottom of the header. */
@@ -174,9 +178,9 @@
   .floating-dock { position:fixed;z-index:60;right:50%;bottom:0;transform:translateX(50%);width:min(96vw,430px);height:calc(70px + var(--safe-bottom));padding:6px 12px calc(6px + var(--safe-bottom));align-items:center;display:grid;grid-template-columns:repeat(4,1fr);
     border:0;border-radius:0;background:transparent;box-shadow:none;
     backdrop-filter:none;-webkit-backdrop-filter:none; }
-  .dock-item { position:relative;height:56px;border:0;background:none;border-radius:999px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#71717a;cursor:pointer;transition:.2s; }
-  .dock-item svg { width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;transition:.2s; }
-  .dock-item span { font-size:9px;font-weight:600; }
+  .dock-item { position:relative;height:56px;border:0;background:none;border-radius:999px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;color:#bcc6d2;cursor:pointer;transition:color .2s,transform .2s; }
+  .dock-item svg { width:23px;height:23px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round;transition:.2s; }
+  .dock-item span { font-size:10px;font-weight:700; }
   .dock-item i { position:absolute;bottom:1px;width:0;height:3px;border-radius:99px;background:var(--crimson);box-shadow:0 0 9px rgba(229,9,20,.8);transition:.25s; }
   .dock-item.active { color:#fff; }
   .dock-item.active svg { transform:translateY(-1px);stroke-width:2.1; }
@@ -716,7 +720,7 @@
   .media-grid { grid-template-columns:repeat(3,minmax(0,1fr));gap-inline:7px; }
   .media-scroller { grid-auto-columns:46%; }
   .floating-dock { width:96vw; }
-  .dock-item span { font-size:8px; }
+  .dock-item span { font-size:9px; }
   .action-row .primary-button,.action-row .secondary-button { padding-inline:14px; }
 }
 @media (max-width: 340px) {
