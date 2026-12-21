@@ -28,7 +28,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Vazirmatn:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=31">
+  <link rel="stylesheet" href="/styles.css?v=32">
 </head>
 <body class="bg-black text-white antialiased selection:bg-purple-600 selection:text-white">
   <div id="app-splash" class="app-splash" role="status" aria-label="ویزوستن، در حال بارگذاری">
@@ -49,9 +49,11 @@
     </div>
   </div>
   <a class="skip-link" href="#main-content">رفتن به محتوای اصلی</a>
-  <!-- Keeps the status bar legible once the glass header slides away. -->
-  <div class="status-veil" aria-hidden="true"></div>
   <div id="ambient" aria-hidden="true"></div>
+  <!-- Fixed fades span the native bars and the site chrome as one continuous
+       treatment; they stay pinned while the WebView content scrolls. -->
+  <div class="system-edge-fade system-edge-fade--top" aria-hidden="true"></div>
+  <div class="system-edge-fade system-edge-fade--bottom" aria-hidden="true"></div>
   <header id="site-header" class="site-header">
     <div class="page-shell header-inner">
       <div class="header-start">
@@ -112,6 +114,6 @@
        first so it registers window.__vizostenSplashDone before app.js runs. -->
   <script src="/boot.js?v=4" defer></script>
   <script src="/campaign-date.js?v=1" defer></script>
-  <script src="/app.js?v=30" defer></script>
+  <script src="/app.js?v=31" defer></script>
 </body>
 </html>

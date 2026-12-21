@@ -18,7 +18,7 @@ test('Vizosten browser and PWA branding reference shipped assets', () => {
   assert.doesNotMatch(header, /<img\b/);
   assert.doesNotMatch(html, /سینمای شخصی شما/);
   const worker = read('frontend/sw.js');
-  for (const asset of ['/styles.css?v=31', '/app.js?v=30', '/boot.js?v=4']) {
+  for (const asset of ['/styles.css?v=32', '/app.js?v=31', '/boot.js?v=4']) {
     assert.ok(html.includes(asset));
     assert.ok(worker.includes(asset));
   }
@@ -51,17 +51,12 @@ test('native Android draws edge to edge under the system bars, like Telegram', (
   assert.match(activity, /--native-safe-bottom/);
   assert.match(css, /--safe-top: var\(--native-safe-top, env\(safe-area-inset-top, 0px\)\)/);
   assert.match(css, /--safe-bottom: var\(--native-safe-bottom, env\(safe-area-inset-bottom, 0px\)\)/);
-  // Two native, touch-transparent gradient views sit above the WebView and are
-  // anchored to the root rather than scrolling with its content.
-  assert.match(activity, /new SystemBarGradientView\(this, true\)/);
-  assert.match(activity, /new SystemBarGradientView\(this, false\)/);
-  assert.match(activity, /root\.addView\(topBarGradient/);
-  assert.match(activity, /root\.addView\(bottomBarGradient/);
-  assert.match(activity, /new LinearGradient\(0, 0, 0, height, colors, STOPS/);
-  assert.match(activity, /setClickable\(false\)/);
-  assert.match(activity, /bottomBarGradient\.setVisibility\(imeVisible \? View\.GONE : View\.VISIBLE\)/);
-  assert.match(activity, /native-system-bar-gradients/);
-  assert.match(css, /html\.native-system-bar-gradients \.status-veil \{ display:none; \}/);
+  // Root remains edge-to-edge and supplies actual insets to the WebView's
+  // viewport-anchored gradients; the native navigation and status controls stay OS-owned.
+  assert.match(activity, /WindowCompat\.setDecorFitsSystemWindows\(getWindow\(\), false\)/);
+  assert.match(activity, /Type\.navigationBars\(\)/);
+  assert.match(activity, /Type\.ime\(\)/);
+  assert.match(activity, /native-ime-visible/);
   // Telegram disables the platform's automatic status/navigation contrast
   // scrims and enables content into display cutouts. Without this, Android can
   // put a black slab on top of the transparent window even when CSS is glassy.
@@ -94,28 +89,27 @@ test('a failing emulator run can never cost the release its APKs', () => {
   assert.equal(fs.existsSync(path.join(root, 'apps/android/app/src/androidTest/java/com/filmwork/app/NativeEdgeToEdgeTest.java')), false);
 });
 
-test('the top bar and the dock reach the screen edges', () => {
+test('fixed system-edge fades unify the system bars with the site chrome', () => {
   const css = read('frontend/tailwind.css');
-  // The status-bar share belongs to the header pane, not to a gap above it.
-  assert.match(css, /\.site-header \{ position:sticky;top:0;z-index:40;height:calc\(72px \+ var\(--safe-top\)\);/);
-  assert.match(css, /padding-top:var\(--safe-top\);/);
-  // Telegram's bar gets denser once content slides under it.
-  assert.match(css, /\.site-header\.is-solid \{/);
-  assert.match(css, /background:linear-gradient\(180deg,rgba\(10,10,13,\.68\),rgba\(10,10,13,\.52\)\)/);
-  assert.match(css, /background:linear-gradient\(180deg,rgba\(14,14,18,\.58\),rgba\(10,10,13,\.40\)\)/);
-  assert.match(css, /rgba\(8,8,13,\.48\),rgba\(8,8,13,\.24\)/);
-  assert.match(read('frontend/app.js'), /header\.classList\.toggle\('is-solid', y > 24\)/);
-  // The dock sits on the gesture bar instead of floating above a black band.
-  assert.match(css, /\.floating-dock \{[^}]*bottom:0;/);
-  assert.match(css, /\.floating-dock \{[^}]*padding:6px 12px calc\(6px \+ var\(--safe-bottom\)\);/);
-  // Body must not double the header's inset.
-  assert.match(css, /padding-top: 0;\n    padding-left: env\(safe-area-inset-left, 0px\)/);
-  // The skip link used to peek into the status area because -150% did not
-  // account for its safe-top offset; it is hidden except during keyboard focus.
-  assert.match(css, /\.skip-link[^}]*visibility:hidden/);
-  assert.match(css, /\.skip-link:focus-visible[^}]*visibility:visible/);
-  // Content clearance for the dock moved to <main> so heroes can stay full-bleed.
-  assert.match(css, /main \{ padding-bottom: calc\(96px \+ var\(--safe-bottom\)\); \}/);
+  const html = read('frontend/index.html');
+  const app = read('frontend/app.js');
+  assert.match(html, /class="system-edge-fade system-edge-fade--top"/);
+  assert.match(html, /class="system-edge-fade system-edge-fade--bottom"/);
+  assert.match(css, /\.system-edge-fade \{ position:fixed;left:0;right:0;z-index:38;pointer-events:none; \}/);
+  assert.match(css, /\.system-edge-fade--top \{ top:0;height:calc\(var\(--safe-top\) \+ 150px\)/);
+  assert.match(css, /linear-gradient\(180deg,rgba\(8,17,28,\.68\) 0%,/);
+  assert.match(css, /\.system-edge-fade--bottom \{ bottom:0;height:calc\(var\(--safe-bottom\) \+ 184px\)/);
+  assert.match(css, /linear-gradient\(0deg,rgba\(8,17,28,\.68\) 0%,/);
+  assert.match(css, /html\.native-ime-visible \.system-edge-fade--bottom \{ display:none; \}/);
+  assert.match(css, /\.site-header \{ position:sticky;top:0;z-index:40/);
+  assert.match(css, /padding-top:var\(--safe-top\);background:transparent/);
+  assert.doesNotMatch(css, /\.site-header[^}]*backdrop-filter:blur/);
+  assert.match(css, /\.floating-dock[^}]*background:transparent/);
+  assert.match(css, /\.floating-dock[^}]*backdrop-filter:none/);
+  assert.ok(css.indexOf('.system-edge-fade {') < css.indexOf('.site-header {'), 'fades sit behind header controls');
+  assert.doesNotMatch(app, /function watchHeader\(/);
+  assert.doesNotMatch(app, /classList\.add\('is-hidden'\)/);
+  assert.doesNotMatch(css, /transform:translateY\(-100%\)/);
 });
 
 test('Windows release does not open a console and retains native window controls', () => {
@@ -124,22 +118,6 @@ test('Windows release does not open a console and retains native window controls
   assert.match(main, /windows_subsystem = "windows"/);
   assert.notEqual(config.app.windows[0].decorations, false);
   assert.match(read('apps/desktop/src-tauri/src/lib.rs'), /DwmSetWindowAttribute/);
-});
-
-test('the top bar hides on scroll but never strands the user', () => {
-  const app = read('frontend/app.js');
-  const css = read('frontend/tailwind.css');
-  // Telegram-style chrome: slide away going down, return going up.
-  assert.match(app, /function watchHeader\(\)/);
-  assert.match(app, /header\.classList\.add\('is-hidden'\)/);
-  assert.match(app, /header\.classList\.remove\('is-hidden'\)/);
-  // A jittery touch screen must not flicker the bar.
-  assert.match(app, /Math\.abs\(delta\) < 8/);
-  // It must always be visible at the top of the page.
-  assert.match(app, /const atTop = y < 64/);
-  assert.match(css, /\.site-header\.is-hidden \{ transform:translateY\(-100%\); \}/);
-  // Respect reduced motion rather than sliding under the user's feet.
-  assert.match(css, /prefers-reduced-motion:reduce\) \{ \.site-header \{ transition:none; \}/);
 });
 
 test('no page ships an inline <script> the CSP would refuse', () => {
@@ -160,11 +138,11 @@ test('health reports which build is running', () => {
   // the booted build id and the asset versions the running process serves.
   const server = read('backend/server.js');
   assert.match(server, /build:\s*\{\s*id: BUILD_ID/);
-  assert.match(server, /assetVersions: \{ styles: 31, app: 30, boot: 4 \}/);
+  assert.match(server, /assetVersions: \{ styles: 32, app: 31, boot: 4 \}/);
   // The ids must match what index.html actually asks for, or the marker lies.
   const html = read('frontend/index.html');
-  assert.match(html, /\/styles\.css\?v=31/);
-  assert.match(html, /\/app\.js\?v=30/);
+  assert.match(html, /\/styles\.css\?v=32/);
+  assert.match(html, /\/app\.js\?v=31/);
   assert.match(html, /\/boot\.js\?v=4/);
 });
 

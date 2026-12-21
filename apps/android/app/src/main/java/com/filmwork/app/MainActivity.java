@@ -4,9 +4,6 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.LinearGradient;
-import android.graphics.Paint;
-import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -50,8 +47,6 @@ public final class MainActivity extends Activity {
   private boolean playerOpen;
   private boolean crashReportShown;
   private AppUpdater updater;
-  private SystemBarGradientView topBarGradient;
-  private SystemBarGradientView bottomBarGradient;
   // Android WebView does not reliably populate CSS env(safe-area-inset-*) on
   // edge-to-edge windows. Keep the real system-bar insets in CSS px and expose
   // them to the page so its header and dock stop underneath the system icons.
@@ -63,6 +58,8 @@ public final class MainActivity extends Activity {
   private int injectedSafeBottomCssPx = Integer.MIN_VALUE;
   private int injectedSafeLeftCssPx = Integer.MIN_VALUE;
   private int injectedSafeRightCssPx = Integer.MIN_VALUE;
+  private Boolean injectedImeVisible;
+  private boolean imeVisible;
   private final Runnable dismissSplash = () -> {
     if (splashDismissed || splash == null) return;
     splashDismissed = true;
@@ -100,14 +97,6 @@ public final class MainActivity extends Activity {
     root.setBackgroundColor(Color.rgb(8, 8, 13));
     FrameLayout content = new FrameLayout(this);
     root.addView(content, new FrameLayout.LayoutParams(-1, -1));
-    // Native Views own the system-bar edge gradients: they sit above the
-    // scrollable WebView, stay pinned to the physical display edges, and never
-    // consume touches. CSS continues to own the page's own header and dock.
-    topBarGradient = new SystemBarGradientView(this, true);
-    bottomBarGradient = new SystemBarGradientView(this, false);
-    root.addView(topBarGradient, new FrameLayout.LayoutParams(-1, dp(76), Gravity.TOP));
-    root.addView(bottomBarGradient, new FrameLayout.LayoutParams(-1, dp(120), Gravity.BOTTOM));
-
     ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
       int barsType = WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout();
       Insets visibleBars = insets.getInsets(barsType);
@@ -119,19 +108,17 @@ public final class MainActivity extends Activity {
       Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
       float density = getResources().getDisplayMetrics().density;
       int keyboard = Math.max(0, ime.bottom - navigation.bottom);
-      boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
-          || ime.bottom > navigation.bottom + dp(80) || keyboard > 0;
-
+      imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+          || ime.bottom > navigation.bottom + Math.round(80 * density);
       safeLeftCssPx = Math.round(safe.left / density);
       safeTopCssPx = Math.round(safe.top / density);
       safeRightCssPx = Math.round(safe.right / density);
       safeBottomCssPx = Math.round(navigation.bottom / density);
 
       // Keep the WebView edge-to-edge; only landscape cutout sides and the IME
-      // receive layout padding. Status/navigation insets are used by the native
-      // gradients and exposed to CSS for its own controls, but are not consumed.
+      // receive layout padding. Status/navigation insets are passed to the CSS
+      // fades and safe-area-aware controls; they are not consumed here.
       content.setPadding(safe.left, 0, safe.right, keyboard);
-      updateGradientInsets(safe.top, navigation.bottom, imeVisible);
       applySafeAreaToWebView();
       return insets;
     });
@@ -139,7 +126,7 @@ public final class MainActivity extends Activity {
     appHost = Uri.parse(BuildConfig.APP_URL).getHost();
     webView = new WebView(this);
     webView.setBackgroundColor(Color.rgb(8, 8, 13));
-    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.14");
+    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.14.4");
     webView.getSettings().setJavaScriptEnabled(true);
     webView.getSettings().setDomStorageEnabled(true);
     webView.getSettings().setAllowFileAccess(false);
@@ -165,6 +152,7 @@ public final class MainActivity extends Activity {
       @Override public void onPageFinished(WebView view, String url) {
         injectedSafeTopCssPx = injectedSafeBottomCssPx = Integer.MIN_VALUE;
         injectedSafeLeftCssPx = injectedSafeRightCssPx = Integer.MIN_VALUE;
+        injectedImeVisible = null;
         applySafeAreaToWebView();
         if (!splashDismissed) {
           handler.removeCallbacks(dismissSplash);
@@ -177,8 +165,8 @@ public final class MainActivity extends Activity {
     // poster. A Telegram-like app has no debug chrome on screen: the report moved
     // to a long-press on the header brand, which the page reports to us.
     splash = createSplash();
-    // Splash stays above the edge gradients; after it leaves, the gradients
-    // protect only the app content beneath the native status/navigation icons.
+    // Splash stays above the page and its fixed edge fades; after it leaves,
+    // the WebView fades remain beneath native status/navigation icons.
     root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
     setContentView(root);
     ViewCompat.requestApplyInsets(root);
@@ -187,36 +175,18 @@ public final class MainActivity extends Activity {
     if (state == null) webView.loadUrl(BuildConfig.APP_URL); else webView.restoreState(state);
   }
 
-  private int dp(int value) {
-    return Math.round(value * getResources().getDisplayMetrics().density);
-  }
-
-  private void updateGradientInsets(int statusBarInsetPx, int navigationBarInsetPx, boolean imeVisible) {
-    if (topBarGradient == null || bottomBarGradient == null) return;
-    setGradientHeight(topBarGradient, statusBarInsetPx + dp(40));
-    setGradientHeight(bottomBarGradient, navigationBarInsetPx + dp(72));
-    // Never put a dark fade over the keyboard or the focused composer/input.
-    bottomBarGradient.setVisibility(imeVisible ? View.GONE : View.VISIBLE);
-  }
-
-  private static void setGradientHeight(View view, int height) {
-    FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) view.getLayoutParams();
-    if (params != null && params.height != height) {
-      params.height = height;
-      view.setLayoutParams(params);
-    }
-  }
-
   private void applySafeAreaToWebView() {
     if (webView == null) return;
     if (injectedSafeTopCssPx == safeTopCssPx && injectedSafeBottomCssPx == safeBottomCssPx
-        && injectedSafeLeftCssPx == safeLeftCssPx && injectedSafeRightCssPx == safeRightCssPx) return;
+        && injectedSafeLeftCssPx == safeLeftCssPx && injectedSafeRightCssPx == safeRightCssPx
+        && injectedImeVisible != null && injectedImeVisible == imeVisible) return;
     injectedSafeTopCssPx = safeTopCssPx;
     injectedSafeBottomCssPx = safeBottomCssPx;
     injectedSafeLeftCssPx = safeLeftCssPx;
     injectedSafeRightCssPx = safeRightCssPx;
+    injectedImeVisible = imeVisible;
     String js = "(function(){var root=document.documentElement;var s=root.style;"
-        + "root.classList.add('native-system-bar-gradients');"
+        + "root.classList.toggle('native-ime-visible'," + imeVisible + ");"
         + "s.setProperty('--native-safe-top','" + safeTopCssPx + "px');"
         + "s.setProperty('--native-safe-bottom','" + safeBottomCssPx + "px');"
         + "s.setProperty('--native-safe-left','" + safeLeftCssPx + "px');"
@@ -439,44 +409,6 @@ public final class MainActivity extends Activity {
 
     stage.addView(column, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
     return stage;
-  }
-
-  /**
-   * Lightweight, touch-transparent edge protection. The shader is rebuilt only
-   * when the view size changes (rotation/inset changes), never while scrolling.
-   */
-  private static final class SystemBarGradientView extends View {
-    private static final int EDGE = Color.rgb(8, 17, 28);
-    private static final float[] STOPS = {0f, .40f, .72f, 1f};
-    private final boolean top;
-    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-
-    SystemBarGradientView(Activity activity, boolean top) {
-      super(activity);
-      this.top = top;
-      setBackgroundColor(Color.TRANSPARENT);
-      setClickable(false);
-      setFocusable(false);
-      setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-    }
-
-    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
-      super.onSizeChanged(width, height, oldWidth, oldHeight);
-      if (width <= 0 || height <= 0) { paint.setShader(null); return; }
-      int[] colors = top
-          ? new int[]{Color.argb(164, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE)),
-              Color.argb(112, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE)),
-              Color.argb(42, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE)), Color.TRANSPARENT}
-          : new int[]{Color.TRANSPARENT,
-              Color.argb(30, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE)),
-              Color.argb(92, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE)),
-              Color.argb(164, Color.red(EDGE), Color.green(EDGE), Color.blue(EDGE))};
-      paint.setShader(new LinearGradient(0, 0, 0, height, colors, STOPS, Shader.TileMode.CLAMP));
-    }
-
-    @Override protected void onDraw(android.graphics.Canvas canvas) {
-      if (paint.getShader() != null) canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
-    }
   }
 
   @Override protected void onResume() {
