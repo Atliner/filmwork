@@ -669,7 +669,7 @@ app.get('/api/me/sessions', requireUser, asyncRoute(async (req, res) => {
 app.delete('/api/me/sessions/:sessionId', requireUser, asyncRoute(async (req, res) => {
   const sessionId = asString(req.params.sessionId, 'شناسه نشست', { min: 8, max: 64 });
   const ended = await sessionService.revokeSession(req.user.id, sessionId);
-  assert(ended, 404, 'SESSION_NOT_FOUND', 'این نشست پیدا نشد یا پیشتر بسته شده است.');
+  assert(ended, 404, 'SESSION_NOT_FOUND', 'این نشست پیدا نشد یا پیش‌تر بسته شده است.');
   res.json({ ok: true, endedCurrent: sessionId === req.user.sessionId });
 }));
 
@@ -1958,28 +1958,28 @@ function deployTlsMode() {
 function deployTlsHint(error) {
   const code = String(error?.code || error?.message || '');
   if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|ERR_TLS/i.test(code)) {
-    return 'گواهی TLS رد شد (bundle قدیمی CA روی هاست) — این خطای شبکه نیست. راهحل: در .env مقدار DEPLOY_TLS=relaxed را بگذارید و سرویس Node را ریاستارت کنید، یا CA هاست را بهروز کنید.';
+    return 'گواهی TLS رد شد (bundle قدیمی CA روی هاست) — این خطای شبکه نیست. راه‌حل: در .env مقدار DEPLOY_TLS=relaxed را بگذارید و سرویس Node را ری‌استارت کنید، یا CA هاست را به‌روز کنید.';
   }
   if (/ENOTFOUND|EAI_AGAIN|ESERVFAIL/i.test(code)) {
-    return 'نام دامنه resolve نشد (DNS هاست). اگر هاست خروج آزاد ندارد، از «بهروزرسانی دستی» استفاده کنید.';
+    return 'نام دامنه resolve نشد (DNS هاست). اگر هاست خروج آزاد ندارد، از «به‌روزرسانی دستی» استفاده کنید.';
   }
   if (/ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ECONNRESET/i.test(code)) {
-    return 'اتصال خروجی به گیتهاب بسته است (فایروال هاست). از «بهروزرسانی دستی» یا git pull استفاده کنید.';
+    return 'اتصال خروجی به گیت‌هاب بسته است (فایروال هاست). از «به‌روزرسانی دستی» یا git pull استفاده کنید.';
   }
   if (/ETIMEDOUT|ESOCKETTIMEDOUT/i.test(code)) {
     return 'زمان اتصال به پایان رسید؛ یا شبکه هاست کند است یا خروج مسدود شده.';
   }
-  return 'اگر هاست خروج آزاد ندارد، از «بهروزرسانی دستی» پایین صفحه یا فرمان git pull استفاده کنید.';
+  return 'اگر هاست خروج آزاد ندارد، از «به‌روزرسانی دستی» پایین صفحه یا فرمان git pull استفاده کنید.';
 }
 
 function githubNetworkError(error) {
   const code = String(error?.code || '');
   if (code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT') {
-    return new AppError(504, 'GITHUB_TIMEOUT', `اتصال به گیتهاب بیش از ${Math.round(deployTimeoutMs() / 1000)} ثانیه طول کشید. ${deployTlsHint(error)}`);
+    return new AppError(504, 'GITHUB_TIMEOUT', `اتصال به گیت‌هاب بیش از ${Math.round(deployTimeoutMs() / 1000)} ثانیه طول کشید. ${deployTlsHint(error)}`);
   }
   const tls = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|ERR_TLS/i.test(code);
   const detail = error?.code || error?.message || 'نامشخص';
-  return new AppError(502, tls ? 'GITHUB_TLS' : 'GITHUB_UNREACHABLE', `دسترسی سرور به گیتهاب برقرار نشد (${detail}). ${deployTlsHint(error)}`);
+  return new AppError(502, tls ? 'GITHUB_TLS' : 'GITHUB_UNREACHABLE', `دسترسی سرور به گیت‌هاب برقرار نشد (${detail}). ${deployTlsHint(error)}`);
 }
 
 /**
@@ -1993,7 +1993,7 @@ function githubRequest(url, { headers = {}, redirects = 3 } = {}) {
     try {
       parsed = new URL(url);
     } catch {
-      reject(new AppError(500, 'GITHUB_BAD_URL', 'آدرس گیتهاب نامعتبر است.'));
+      reject(new AppError(500, 'GITHUB_BAD_URL', 'آدرس گیت‌هاب نامعتبر است.'));
       return;
     }
     // Guard rail: this helper only ever talks to GitHub, never to an arbitrary
@@ -2053,7 +2053,7 @@ async function githubFetch(pathname) {
     // place, so say which of the two it is.
     const tokenConfigured = Boolean(process.env.GITHUB_TOKEN);
     if (!tokenConfigured) {
-      throw new AppError(502, 'GITHUB_NOT_AUTHORIZED', `گیتهاب مخزن ${process.env.GITHUB_REPO || ''} را پیدا نکرد؛ برای مخزن خصوصی این یعنی توکن تنظیم نشده. در .env مقدار GITHUB_TOKEN را بگذارید و سرویس Node را ریاستارت کنید. ساخت توکن: github.com/settings/personal-access-tokens/new — تنظیمات حساب شخصی، نه تنظیمات مخزن — با دسترسی Contents: Read-only. Deploy key بهجای این توکن کار نمیکند.`);
+      throw new AppError(502, 'GITHUB_NOT_AUTHORIZED', `گیت‌هاب مخزن ${process.env.GITHUB_REPO || ''} را پیدا نکرد؛ برای مخزن خصوصی این یعنی توکن تنظیم نشده. در .env مقدار GITHUB_TOKEN را بگذارید و سرویس Node را ری‌استارت کنید. ساخت توکن: github.com/settings/personal-access-tokens/new — تنظیمات حساب شخصی، نه تنظیمات مخزن — با دسترسی Contents: Read-only. Deploy key به‌جای این توکن کار نمی‌کند.`);
     }
     throw new AppError(502, 'GITHUB_BRANCH_NOT_FOUND', `شاخه یا مخزن پیدا نشد (${pathname})؛ توکن تنظیم شده ولی دسترسی به این مخزن ندارد یا نام شاخه اشتباه است. دسترسی Contents توکن و مقدار GITHUB_BRANCH را بررسی کنید.`);
   }
@@ -2131,7 +2131,7 @@ app.post('/api/admin/deploy/github', requireAdmin, requireAdminCsrf, asyncRoute(
     },
   );
   if (archive.status === 403 || archive.status === 401) {
-    throw fail('گیتهاب دانلود آرشیو را رد کرد. توکن GITHUB_TOKEN منقضی شده یا دسترسی Contents ندارد.', 'GITHUB_NOT_AUTHORIZED');
+    throw fail('گیت‌هاب دانلود آرشیو را رد کرد. توکن GITHUB_TOKEN منقضی شده یا دسترسی Contents ندارد.', 'GITHUB_NOT_AUTHORIZED');
   }
   if (!archive.ok) throw fail(`دریافت آرشیو ناموفق بود (${archive.status}).`, 'GITHUB_UNAVAILABLE');
   let tarball;
@@ -2326,7 +2326,7 @@ app.get('/api/admin/diagnostics', requireAdmin, asyncRoute(async (_req, res) => 
     const audioPresent = new Set(audioRows.map((row) => row.columnName));
     const audioMissing = audioColumns.filter((column) => !audioPresent.has(column));
     report.migrations.telegramAudio = audioMissing.length === 0;
-    check('ستونهای صدا در media_links', report.migrations.telegramAudio, audioMissing.length ? `ستونهای موجودنشده: ${audioMissing.join('، ')}. migration 2026-11-telegram-audio-tracks.sql را اجرا کنید؛ تا آن زمان فهرست آثار همچنان باز میشود ولی تعداد لینکها ناقص است.` : null);
+    check('ستون‌های صدا در media_links', report.migrations.telegramAudio, audioMissing.length ? `ستون‌های موجودنشده: ${audioMissing.join('، ')}. migration 2026-11-telegram-audio-tracks.sql را اجرا کنید؛ تا آن زمان فهرست آثار همچنان باز می‌شود ولی تعداد لینک‌ها ناقص است.` : null);
 
   } catch (error) {
     check('بررسی ساختار دیتابیس', false, error.message);
@@ -2667,7 +2667,7 @@ const appBuildUpload = multer({
   fileFilter: (_req, file, callback) => {
     const name = String(file.originalname || '').toLowerCase();
     if (!/\.(apk|aab|exe|msi|zip)$/.test(name)) {
-      return callback(new AppError(422, 'INVALID_BUILD_TYPE', 'فقط فایل APK، AAB، EXE، MSI یا ZIP پذیرفته میشود.'));
+      return callback(new AppError(422, 'INVALID_BUILD_TYPE', 'فقط فایل APK، AAB، EXE، MSI یا ZIP پذیرفته می‌شود.'));
     }
     callback(null, true);
   },
