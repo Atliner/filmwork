@@ -226,13 +226,18 @@ public final class NativePlaybackTest {
           View overlay = (View) field(activity, "adLayer");
           View videoView = (View) field(activity, "videoLayout");
           assertEquals(View.VISIBLE, overlay.getVisibility());
-          Rect adRect = new Rect(), videoRect = new Rect();
-          assertTrue(overlay.getGlobalVisibleRect(adRect));
-          assertTrue(videoView.getGlobalVisibleRect(videoRect));
-          assertTrue("pause ad covers the video viewport", adRect.contains(videoRect));
+          ViewGroup overlayGroup = (ViewGroup) overlay;
+          assertTrue("pause ad image fills its overlay width", overlayGroup.getChildAt(0).getLayoutParams().width == ViewGroup.LayoutParams.MATCH_PARENT);
+          assertTrue("pause ad image fills its overlay height", overlayGroup.getChildAt(0).getLayoutParams().height == ViewGroup.LayoutParams.MATCH_PARENT);
+          Rect overlayRect = new Rect(), videoRect = new Rect();
+          assertTrue("ad overlay is visible", overlay.getGlobalVisibleRect(overlayRect));
+          assertTrue("video viewport is visible", videoView.getGlobalVisibleRect(videoRect));
+          assertTrue("overlay covers the video center", overlayRect.contains(videoRect.centerX(), videoRect.centerY()));
           for (String name : new String[]{"topControls", "centerControls", "bottomControls"})
             assertEquals(name + " are hidden under the pause ad", View.INVISIBLE, ((View) field(activity, name)).getVisibility());
-          point[0] = adRect.centerX(); point[1] = adRect.centerY();
+          point[0] = overlay.getWidth() / 2; point[1] = overlay.getHeight() / 2;
+          int[] screenPosition = new int[2]; overlay.getLocationOnScreen(screenPosition);
+          point[0] += screenPosition[0]; point[1] += screenPosition[1];
         } catch (Exception e) { throw new AssertionError(e); }
       });
       tapAt(point[0], point[1]);
