@@ -4,7 +4,9 @@ import android.app.Activity;
 import android.content.Intent;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Insets;
+import android.graphics.LinearGradient;
+import android.graphics.Paint;
+import android.graphics.Shader;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -14,8 +16,8 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
-import android.view.WindowInsets;
 import android.view.WindowManager;
+import android.view.Window;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
@@ -25,6 +27,10 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 import org.json.JSONArray;
@@ -43,6 +49,21 @@ public final class MainActivity extends Activity {
   private boolean splashDismissed;
   private boolean playerOpen;
   private boolean crashReportShown;
+  private AppUpdater updater;
+  private NavigationBarFadeView navigationBarFade;
+  // Android WebView does not reliably populate CSS env(safe-area-inset-*) on
+  // edge-to-edge windows. Keep the real system-bar insets in CSS px and expose
+  // them to the page so its header and dock stop underneath the system icons.
+  private int safeTopCssPx;
+  private int safeBottomCssPx;
+  private int safeLeftCssPx;
+  private int safeRightCssPx;
+  private int injectedSafeTopCssPx = Integer.MIN_VALUE;
+  private int injectedSafeBottomCssPx = Integer.MIN_VALUE;
+  private int injectedSafeLeftCssPx = Integer.MIN_VALUE;
+  private int injectedSafeRightCssPx = Integer.MIN_VALUE;
+  private Boolean injectedImeVisible;
+  private boolean imeVisible;
   private final Runnable dismissSplash = () -> {
     if (splashDismissed || splash == null) return;
     splashDismissed = true;
@@ -55,10 +76,23 @@ public final class MainActivity extends Activity {
     getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
     getWindow().setStatusBarColor(Color.TRANSPARENT);
     getWindow().setNavigationBarColor(Color.TRANSPARENT);
-    if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
-    if (Build.VERSION.SDK_INT >= 30) {
-      getWindow().setDecorFitsSystemWindows(false);
-    } else {
+    if (Build.VERSION.SDK_INT >= 29) {
+      // Android otherwise draws its own contrast scrim over the transparent
+      // bars, which becomes a second dark band beneath our gradients.
+      getWindow().setStatusBarContrastEnforced(false);
+      getWindow().setNavigationBarContrastEnforced(false);
+    }
+    if (Build.VERSION.SDK_INT >= 28) {
+      getWindow().setNavigationBarDividerColor(Color.TRANSPARENT);
+      WindowManager.LayoutParams attrs = getWindow().getAttributes();
+      attrs.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
+          ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+          : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+      getWindow().setAttributes(attrs);
+    }
+    applyGlassBars(getWindow());
+    WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+    if (Build.VERSION.SDK_INT < 30) {
       getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE
           | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
     }
@@ -67,41 +101,55 @@ public final class MainActivity extends Activity {
     root.setBackgroundColor(Color.rgb(8, 8, 13));
     FrameLayout content = new FrameLayout(this);
     root.addView(content, new FrameLayout.LayoutParams(-1, -1));
-    root.setOnApplyWindowInsetsListener((view, insets) -> {
-      int left, top, right, bottom;
-      if (Build.VERSION.SDK_INT >= 30) {
-        Insets safe = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
-        left = safe.left; top = safe.top; right = safe.right; bottom = safe.bottom;
-      } else {
-        left = insets.getSystemWindowInsetLeft(); top = insets.getSystemWindowInsetTop();
-        right = insets.getSystemWindowInsetRight(); bottom = insets.getSystemWindowInsetBottom();
-        if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
-          left = Math.max(left, insets.getDisplayCutout().getSafeInsetLeft());
-          top = Math.max(top, insets.getDisplayCutout().getSafeInsetTop());
-          right = Math.max(right, insets.getDisplayCutout().getSafeInsetRight());
-          bottom = Math.max(bottom, insets.getDisplayCutout().getSafeInsetBottom());
-        }
-      }
-      content.setPadding(left, top, right, bottom);
-      // The WebView is already inset above. Do not send the same system bars and
-      // cutout to it again: CSS safe-area-inset-bottom would otherwise add a
-      // second navigation-bar gap to fixed elements such as the dock.
-      if (Build.VERSION.SDK_INT >= 30) return WindowInsets.CONSUMED;
-      WindowInsets consumed = insets.consumeSystemWindowInsets();
-      return Build.VERSION.SDK_INT >= 28 ? consumed.consumeDisplayCutout() : consumed;
+    // Extend the app's bottom fade into the actual native navigation inset.
+    // The CSS dock stops above this view; Android's own nav buttons are then
+    // drawn over it, so 3-button and gesture navigation share one surface.
+    navigationBarFade = new NavigationBarFadeView(this);
+    root.addView(navigationBarFade, new FrameLayout.LayoutParams(-1, 0, Gravity.BOTTOM));
+    ViewCompat.setOnApplyWindowInsetsListener(root, (view, insets) -> {
+      int barsType = WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout();
+      Insets visibleBars = insets.getInsets(barsType);
+      Insets stableBars = insets.getInsetsIgnoringVisibility(barsType);
+      Insets safe = Insets.max(visibleBars, stableBars);
+      Insets navigation = Insets.max(
+          insets.getInsets(WindowInsetsCompat.Type.navigationBars()),
+          insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()));
+      Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+      float density = getResources().getDisplayMetrics().density;
+      int keyboard = Math.max(0, ime.bottom - navigation.bottom);
+      imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime())
+          || ime.bottom > navigation.bottom + Math.round(80 * density);
+      safeLeftCssPx = Math.round(safe.left / density);
+      safeTopCssPx = Math.round(safe.top / density);
+      safeRightCssPx = Math.round(safe.right / density);
+      safeBottomCssPx = Math.round(navigation.bottom / density);
+
+      // Keep the WebView edge-to-edge; only landscape cutout sides and the IME
+      // receive layout padding. Status/navigation insets are passed to the CSS
+      // fades and safe-area-aware controls; they are not consumed here.
+      content.setPadding(safe.left, 0, safe.right, keyboard);
+      updateNavigationBarFade(navigation.bottom, imeVisible);
+      applySafeAreaToWebView();
+      return insets;
     });
 
     appHost = Uri.parse(BuildConfig.APP_URL).getHost();
     webView = new WebView(this);
     webView.setBackgroundColor(Color.rgb(8, 8, 13));
-    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.5");
+    webView.getSettings().setUserAgentString(webView.getSettings().getUserAgentString() + " VizostenAndroid/1.14.6");
     webView.getSettings().setJavaScriptEnabled(true);
     webView.getSettings().setDomStorageEnabled(true);
     webView.getSettings().setAllowFileAccess(false);
     webView.getSettings().setAllowContentAccess(false);
+    // The site is a PWA shell; the WebView cache speeds up a cold start, but a
+    // stale HTML/CSS pair is exactly how a fixed layout looks unfixed. The server
+    // sends Cache-Control: no-store for index.html and versioned query strings for
+    // the assets, so the normal cache policy is safe here.
+    webView.getSettings().setCacheMode(android.webkit.WebSettings.LOAD_DEFAULT);
     webView.getSettings().setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
     if (Build.VERSION.SDK_INT >= 26) webView.getSettings().setSafeBrowsingEnabled(true);
     PlayerDiagnostics.mark(this, "WEBVIEW_READY");
+    updater = new AppUpdater(this);
     installPlayerBridge();
     webView.setWebChromeClient(new WebChromeClient());
     webView.setWebViewClient(new WebViewClient() {
@@ -112,6 +160,10 @@ public final class MainActivity extends Activity {
         return true;
       }
       @Override public void onPageFinished(WebView view, String url) {
+        injectedSafeTopCssPx = injectedSafeBottomCssPx = Integer.MIN_VALUE;
+        injectedSafeLeftCssPx = injectedSafeRightCssPx = Integer.MIN_VALUE;
+        injectedImeVisible = null;
+        applySafeAreaToWebView();
         if (!splashDismissed) {
           handler.removeCallbacks(dismissSplash);
           handler.postDelayed(dismissSplash, Math.max(0, MIN_SPLASH_MS - (SystemClock.uptimeMillis() - splashStarted)));
@@ -119,22 +171,50 @@ public final class MainActivity extends Activity {
       }
     });
     content.addView(webView, new FrameLayout.LayoutParams(-1, -1));
-    TextView diagnostics = new TextView(this);
-    diagnostics.setText("عیب‌یابی"); diagnostics.setTextSize(11); diagnostics.setTextColor(Color.WHITE);
-    diagnostics.setPadding(12, 8, 12, 8); diagnostics.setBackgroundColor(0xcc27272a);
-    diagnostics.setContentDescription("باز کردن گزارش عیب‌یابی پلیر");
-    diagnostics.setOnClickListener(v -> PlayerDiagnostics.show(this, false));
-    FrameLayout.LayoutParams diagParams = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.LEFT);
-    diagParams.leftMargin = (int) (8 * getResources().getDisplayMetrics().density);
-    diagParams.bottomMargin = (int) (82 * getResources().getDisplayMetrics().density);
-    content.addView(diagnostics, diagParams);
+    // The diagnostics chip used to float over the page, permanently on top of a
+    // poster. A Telegram-like app has no debug chrome on screen: the report moved
+    // to a long-press on the header brand, which the page reports to us.
     splash = createSplash();
-    content.addView(splash, new FrameLayout.LayoutParams(-1, -1));
+    // Splash stays above the page and its fixed edge fades; after it leaves,
+    // the WebView fades remain beneath native status/navigation icons.
+    root.addView(splash, new FrameLayout.LayoutParams(-1, -1));
     setContentView(root);
-    root.requestApplyInsets();
+    ViewCompat.requestApplyInsets(root);
     splashStarted = SystemClock.uptimeMillis();
     handler.postDelayed(dismissSplash, MAX_SPLASH_MS);
     if (state == null) webView.loadUrl(BuildConfig.APP_URL); else webView.restoreState(state);
+  }
+
+  private void updateNavigationBarFade(int insetHeightPx, boolean imeIsVisible) {
+    if (navigationBarFade == null) return;
+    FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) navigationBarFade.getLayoutParams();
+    int height = Math.max(0, insetHeightPx);
+    if (params.height != height) {
+      params.height = height;
+      navigationBarFade.setLayoutParams(params);
+    }
+    navigationBarFade.setVisibility(height == 0 || imeIsVisible ? View.GONE : View.VISIBLE);
+  }
+
+  private void applySafeAreaToWebView() {
+    if (webView == null) return;
+    if (injectedSafeTopCssPx == safeTopCssPx && injectedSafeBottomCssPx == safeBottomCssPx
+        && injectedSafeLeftCssPx == safeLeftCssPx && injectedSafeRightCssPx == safeRightCssPx
+        && injectedImeVisible != null && injectedImeVisible == imeVisible) return;
+    injectedSafeTopCssPx = safeTopCssPx;
+    injectedSafeBottomCssPx = safeBottomCssPx;
+    injectedSafeLeftCssPx = safeLeftCssPx;
+    injectedSafeRightCssPx = safeRightCssPx;
+    injectedImeVisible = imeVisible;
+    String js = "(function(){var root=document.documentElement;var s=root.style;"
+        + "root.classList.add('native-android-system-bars');"
+        + "root.classList.toggle('native-ime-visible'," + imeVisible + ");"
+        + "s.setProperty('--native-safe-top','" + safeTopCssPx + "px');"
+        + "s.setProperty('--native-safe-bottom','" + safeBottomCssPx + "px');"
+        + "s.setProperty('--native-safe-left','" + safeLeftCssPx + "px');"
+        + "s.setProperty('--native-safe-right','" + safeRightCssPx + "px');"
+        + "})();";
+    webView.evaluateJavascript(js, null);
   }
 
   private void installPlayerBridge() {
@@ -151,9 +231,54 @@ public final class MainActivity extends Activity {
           if (!isMainFrame || sourceOrigin == null || !origin.equalsIgnoreCase(sourceOrigin.toString())
               || raw == null || raw.length() > 262144) { reply.postMessage("invalid-request"); return; }
           try {
-            if (playerOpen) { reply.postMessage("already-open"); return; }
             JSONObject data = new JSONObject(raw);
-            if (!"openPlayer".equals(data.optString("action"))) { reply.postMessage("invalid-request"); return; }
+            String action = data.optString("action");
+            if ("appInfo".equals(action)) {
+              // Lets the web layer decide whether an update is relevant for this
+              // build, without the page guessing the installed version.
+              JSONObject info = new JSONObject();
+              info.put("action", "appInfo");
+              info.put("platform", "android");
+              info.put("versionCode", BuildConfig.VERSION_CODE);
+              info.put("versionName", BuildConfig.VERSION_NAME);
+              info.put("abi", AppUpdater.currentAbi());
+              info.put("canInstall", updater.canInstall());
+              reply.postMessage(info.toString());
+              return;
+            }
+            if ("diagnostics".equals(action)) {
+              // No debug chip floats over the artwork any more; the brand in the
+              // header reports a long-press instead, like a Telegram easter egg.
+              handler.post(() -> { if (!isFinishing()) PlayerDiagnostics.show(MainActivity.this, false); });
+              reply.postMessage("ok");
+              return;
+            }
+            if ("installUpdate".equals(action)) {
+              String url = data.optString("url", "");
+              String sha256 = data.optString("sha256", "");
+              Uri target = NativePlayerActivity.safeHttps(url);
+              if (target == null || sha256.length() > 64) { reply.postMessage("invalid-url"); return; }
+              updater.install(target, sha256.isEmpty() ? null : sha256, new AppUpdater.Listener() {
+                @Override public void onProgress(String message, int percent) {
+                  JSONObject progress = new JSONObject();
+                  try {
+                    progress.put("action", "updateProgress");
+                    progress.put("message", message);
+                    progress.put("percent", percent);
+                  } catch (Exception ignored) { return; }
+                  webView.post(() -> webView.evaluateJavascript(
+                      "window.dispatchEvent(new CustomEvent('vizosten:update',{detail:" + progress + "}))", null));
+                }
+                @Override public void onFinished(boolean installed) {
+                  webView.post(() -> webView.evaluateJavascript(
+                      "window.dispatchEvent(new CustomEvent('vizosten:update',{detail:{action:'updateFinished',installed:" + installed + "}}))", null));
+                }
+              });
+              reply.postMessage("update-started");
+              return;
+            }
+            if (playerOpen) { reply.postMessage("already-open"); return; }
+            if (!"openPlayer".equals(action)) { reply.postMessage("invalid-request"); return; }
             String contentId = data.optString("contentId", "");
             if (!contentId.matches("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) {
               reply.postMessage("invalid-content"); return;
@@ -223,26 +348,122 @@ public final class MainActivity extends Activity {
     return urls;
   }
 
+  /**
+   * Transparent, edge-to-edge system bars with light native icons. The two
+   * protection gradients are separate root-level Views so they fade over the
+   * WebView content without changing system-bar hit testing.
+   */
+  private void applyGlassBars(Window window) {
+    if (Build.VERSION.SDK_INT >= 30) {
+      window.setStatusBarColor(Color.TRANSPARENT);
+      window.setNavigationBarColor(Color.TRANSPARENT);
+    }
+    View decor = window.getDecorView();
+    int flags = decor.getSystemUiVisibility();
+    // Keep the layout full-screen behind the bars and use light (white) icons.
+    if (Build.VERSION.SDK_INT >= 23) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+    if (Build.VERSION.SDK_INT >= 26) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+    flags |= View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+    decor.setSystemUiVisibility(flags);
+  }
+
+  /**
+   * Native splash that mirrors the web one: the master logo in a glowing ring,
+   * the Persian name, the Latin name under it, and a five-bar film reel instead
+   * of a generic spinner.
+   */
   private View createSplash() {
-    LinearLayout layout = new LinearLayout(this);
-    layout.setOrientation(LinearLayout.VERTICAL);
-    layout.setGravity(Gravity.CENTER);
+    FrameLayout stage = new FrameLayout(this);
     GradientDrawable background = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
-        new int[]{Color.rgb(21, 12, 6), Color.rgb(0, 0, 0), Color.rgb(15, 5, 27)});
-    layout.setBackground(background);
+        new int[]{Color.rgb(22, 13, 6), Color.rgb(0, 0, 0), Color.rgb(13, 4, 24)});
+    stage.setBackground(background);
+
+    LinearLayout column = new LinearLayout(this);
+    column.setOrientation(LinearLayout.VERTICAL);
+    column.setGravity(Gravity.CENTER_HORIZONTAL);
+    float density = getResources().getDisplayMetrics().density;
+
+    FrameLayout badge = new FrameLayout(this);
+    GradientDrawable ring = new GradientDrawable();
+    ring.setShape(GradientDrawable.OVAL);
+    ring.setColor(Color.rgb(10, 10, 13));
+    ring.setStroke((int) (2 * density), Color.rgb(247, 181, 44));
+    badge.setBackground(ring);
     ImageView logo = new ImageView(this);
-    logo.setImageResource(R.drawable.splash_logo);
-    logo.setAdjustViewBounds(true);
+    // The cut-out wordmark from the master image, centred in the ring.
+    logo.setImageResource(R.drawable.splash_mark);
     logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
-    int horizontal = (int) (24 * getResources().getDisplayMetrics().density);
-    logo.setPadding(horizontal, 0, horizontal, 0);
-    layout.addView(logo, new LinearLayout.LayoutParams(-1, -2));
+    int logoPad = (int) (10 * density);
+    logo.setPadding(logoPad, logoPad, logoPad, logoPad);
+    logo.setClipToOutline(true);
+    badge.setClipToOutline(true);
+    badge.addView(logo, new FrameLayout.LayoutParams(-1, -1));
+    int badgeSize = (int) (128 * density);
+    LinearLayout.LayoutParams badgeParams = new LinearLayout.LayoutParams(badgeSize, badgeSize);
+    badgeParams.gravity = Gravity.CENTER_HORIZONTAL;
+    column.addView(badge, badgeParams);
+
+    TextView persian = new TextView(this);
+    persian.setText("ویزوستن");
+    persian.setTextColor(Color.WHITE);
+    persian.setTextSize(30);
+    persian.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+    persian.setGravity(Gravity.CENTER);
+    LinearLayout.LayoutParams persianParams = new LinearLayout.LayoutParams(-2, -2);
+    persianParams.topMargin = (int) (20 * density);
+    column.addView(persian, persianParams);
+
+    TextView latin = new TextView(this);
+    latin.setText("V I Z O S T E N");
+    latin.setTextColor(Color.rgb(240, 176, 74));
+    latin.setTextSize(11);
+    latin.setLetterSpacing(0.32f);
+    latin.setGravity(Gravity.CENTER);
+    column.addView(latin, new LinearLayout.LayoutParams(-2, -2));
+
     ProgressBar progress = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
     progress.setIndeterminateTintList(ColorStateList.valueOf(Color.rgb(247, 181, 44)));
     LinearLayout.LayoutParams progressParams = new LinearLayout.LayoutParams(-2, -2);
-    progressParams.topMargin = (int) (20 * getResources().getDisplayMetrics().density);
-    layout.addView(progress, progressParams);
-    return layout;
+    progressParams.topMargin = (int) (26 * density);
+    progressParams.gravity = Gravity.CENTER_HORIZONTAL;
+    column.addView(progress, progressParams);
+
+    stage.addView(column, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+    return stage;
+  }
+
+  /** A small shader over only the native navigation inset, rebuilt on resize. */
+  private static final class NavigationBarFadeView extends View {
+    private static final int EDGE = Color.rgb(8, 17, 28);
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    NavigationBarFadeView(Activity activity) {
+      super(activity);
+      setBackgroundColor(Color.TRANSPARENT);
+      setClickable(false);
+      setFocusable(false);
+      setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+    }
+
+    @Override protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+      super.onSizeChanged(width, height, oldWidth, oldHeight);
+      if (width <= 0 || height <= 0) { paint.setShader(null); return; }
+      int r = Color.red(EDGE), g = Color.green(EDGE), b = Color.blue(EDGE);
+      // Keep Android's own bar surface transparent; this is only a soft navy
+      // fade behind its controls, not a separate opaque rectangle.
+      int[] colors = {
+          Color.argb(82, r, g, b),
+          Color.argb(112, r, g, b),
+          Color.argb(146, r, g, b)
+      };
+      float[] stops = {0f, .48f, 1f};
+      paint.setShader(new LinearGradient(0, 0, 0, height, colors, stops, Shader.TileMode.CLAMP));
+    }
+
+    @Override protected void onDraw(android.graphics.Canvas canvas) {
+      if (paint.getShader() != null) canvas.drawRect(0, 0, getWidth(), getHeight(), paint);
+    }
   }
 
   @Override protected void onResume() {

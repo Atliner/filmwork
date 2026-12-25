@@ -87,6 +87,7 @@ public final class NativePlayerActivity extends Activity {
   private FrameLayout bannerHost;
   private FrameLayout pauseBannerHost;
   private TextView playerTitle;
+  private boolean pauseAdOverlay;
   private int bannerGeneration;
   private boolean bannerPlayerScheduled;
   private boolean waitingPauseBanner;
@@ -96,6 +97,7 @@ public final class NativePlayerActivity extends Activity {
   private String contentId;
   private boolean visible;
   private boolean pausedForBackground;
+  private boolean playbackStartSent;
   private boolean preRollDone;
   private boolean midRollDone;
   private boolean postRollDone;
@@ -199,6 +201,7 @@ public final class NativePlayerActivity extends Activity {
     } else selectedVersion = 0;
     pendingSeek = Math.max(0, getIntent().getLongExtra("resumeMillis", 0));
     if (savedState != null) {
+      playbackStartSent = savedState.getBoolean("playbackStartSent", false);
       pendingSeek = Math.max(0, savedState.getLong("position", pendingSeek));
       subtitleDelayUs = savedState.getLong("subtitleDelayUs", 0);
       subtitleScale = savedState.getInt("subtitleScale", 16);
@@ -574,6 +577,10 @@ public final class NativePlayerActivity extends Activity {
     player.setVolume(playbackVolume);
     if (phase == Phase.AD) { PlayerDiagnostics.mark(this, "AD_PLAYING"); return; }
     if (phase != Phase.CONTENT) return;
+    if (!playbackStartSent) {
+      playbackStartSent = true;
+      adClient.recordPlaybackStart(contentId);
+    }
     if (!tracksAdded) PlayerDiagnostics.mark(this, "CONTENT_PLAYING");
     playbackStatus.setVisibility(View.GONE);
     if (tracksAdded) { scheduleControlsHide(); return; }
@@ -756,6 +763,14 @@ public final class NativePlayerActivity extends Activity {
     bannerGeneration++;
     if (bannerHost != null) { bannerHost.setVisibility(View.GONE); bannerHost.removeAllViews(); bannerHost.setTag(null); }
     if (pauseBannerHost != null) { pauseBannerHost.setVisibility(View.GONE); pauseBannerHost.removeAllViews(); pauseBannerHost.setTag(null); }
+    if (pauseAdOverlay && adLayer != null) {
+      pauseAdOverlay = false;
+      adLayer.setVisibility(View.GONE);
+      adLayer.removeAllViews();
+      adLayer.setTag(null);
+      if (playerTitle != null) playerTitle.setVisibility(View.VISIBLE);
+      if (phase == Phase.CONTENT && player != null) setControlsVisible(!player.isPlaying());
+    }
     if (playerTitle != null) playerTitle.setVisibility(View.VISIBLE);
   }
 
@@ -777,8 +792,46 @@ public final class NativePlayerActivity extends Activity {
   private void renderBanner(NativeAdClient.Ad ad, Bitmap bitmap) {
     clearBanner();
     final boolean pausePlacement = "banner_pause".equals(ad.placement);
-    final FrameLayout host = pausePlacement ? pauseBannerHost : bannerHost;
     final String displayId = ad.id + ":" + ad.session;
+    if (pausePlacement) {
+      // The pause creative is a true full-player interstitial. It sits above the
+      // transport controls, accepts a tap anywhere, then restores the paused UI
+      // when the viewer returns from the advertiser landing page or timeout.
+      pauseAdOverlay = true;
+      adLayer.setTag(displayId);
+      adLayer.setBackgroundColor(Color.BLACK);
+      ImageView image = new ImageView(this);
+      image.setImageBitmap(bitmap);
+      image.setScaleType(ImageView.ScaleType.CENTER_CROP);
+      adLayer.addView(image, new FrameLayout.LayoutParams(-1, -1));
+      TextView badge = label("تبلیغ · " + ad.headline, 13);
+      badge.setPadding(dp(12), dp(8), dp(12), dp(8));
+      badge.setBackgroundColor(0xaa000000);
+      FrameLayout.LayoutParams badgeParams = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+      badgeParams.setMargins(dp(12), dp(12), dp(12), dp(12));
+      adLayer.addView(badge, badgeParams);
+      adLayer.setOnClickListener(view -> {
+        adClient.record(ad, "click");
+        clearBanner();
+        try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(adClient.tunnelUrl(ad)))); }
+        catch (Exception ignored) { Toast.makeText(this, "باز کردن تبلیغ ممکن نشد.", Toast.LENGTH_SHORT).show(); }
+      });
+      if (playerTitle != null) playerTitle.setVisibility(View.GONE);
+      setControlsVisible(false);
+      adLayer.setVisibility(View.VISIBLE);
+      adLayer.post(() -> {
+        if (!displayId.equals(adLayer.getTag())) return;
+        Rect visibleRect = new Rect();
+        long area = (long) adLayer.getWidth() * adLayer.getHeight();
+        long visibleArea = adLayer.getGlobalVisibleRect(visibleRect) ? (long) visibleRect.width() * visibleRect.height() : 0;
+        if (visible && hasWindowFocus() && phase == Phase.CONTENT && adLayer.isShown()
+            && area > 0 && visibleArea * 2 >= area) adClient.record(ad, "impression");
+      });
+      handler.postDelayed(() -> { if (displayId.equals(adLayer.getTag())) clearBanner(); }, ad.durationSeconds * 1000L);
+      return;
+    }
+
+    final FrameLayout host = bannerHost;
     host.setTag(displayId);
     LinearLayout card = new LinearLayout(this);
     card.setGravity(Gravity.CENTER_VERTICAL);
@@ -786,9 +839,9 @@ public final class NativePlayerActivity extends Activity {
     card.setBackgroundColor(0xee17171b);
     ImageView image = new ImageView(this);
     image.setImageBitmap(bitmap); image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-    card.addView(image, new LinearLayout.LayoutParams(dp(pausePlacement ? 48 : 100), -1));
+    card.addView(image, new LinearLayout.LayoutParams(dp(100), -1));
     TextView caption = label("تبلیغ · " + ad.headline, 12);
-    caption.setPadding(dp(6), 0, dp(6), 0); caption.setMaxLines(pausePlacement ? 1 : 3);
+    caption.setPadding(dp(6), 0, dp(6), 0); caption.setMaxLines(3);
     caption.setEllipsize(android.text.TextUtils.TruncateAt.END);
     card.addView(caption, new LinearLayout.LayoutParams(0, -2, 1));
     card.setOnClickListener(view -> {
@@ -797,7 +850,6 @@ public final class NativePlayerActivity extends Activity {
       catch (Exception ignored) { Toast.makeText(this, "باز کردن تبلیغ ممکن نشد.", Toast.LENGTH_SHORT).show(); }
     });
     host.addView(card, new FrameLayout.LayoutParams(-1, -1));
-    if (pausePlacement) { playerTitle.setVisibility(View.GONE); setControlsVisible(true); }
     host.setVisibility(View.VISIBLE);
     host.post(new Runnable() {
       @Override public void run() {
@@ -810,7 +862,7 @@ public final class NativePlayerActivity extends Activity {
         else host.postDelayed(this, 250);
       }
     });
-    if (!pausePlacement) handler.postDelayed(() -> { if (displayId.equals(host.getTag())) clearBanner(); }, ad.durationSeconds * 1000L);
+    handler.postDelayed(() -> { if (displayId.equals(host.getTag())) clearBanner(); }, ad.durationSeconds * 1000L);
   }
 
   private void saveContentProgress(boolean force) {
@@ -1048,6 +1100,7 @@ public final class NativePlayerActivity extends Activity {
     for (Uri uri : audios) audioStrings.add(uri.toString());
     out.putStringArrayList("subtitleUrls", subtitleStrings); out.putStringArrayList("audioUrls", audioStrings);
     out.putInt("selectedVersion", selectedVersion);
+    out.putBoolean("playbackStartSent", playbackStartSent);
     out.putBoolean("finished", phase == Phase.FINISHED);
     out.putBoolean("preRollDone", preRollDone); out.putBoolean("midRollDone", midRollDone); out.putBoolean("postRollDone", postRollDone);
     if ((phase == Phase.AD || phase == Phase.AD_LOADING) && pendingPlacement != null) {

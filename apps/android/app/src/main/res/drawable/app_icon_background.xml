@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dark disc that matches the master image's background, used behind the mark. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="oval">
+  <gradient android:type="radial" android:gradientRadius="60%p"
+      android:centerX="0.5" android:centerY="0.44"
+      android:startColor="#2a1c07" android:centerColor="#0b0b0d" android:endColor="#000000" />
+</shape>

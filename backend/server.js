@@ -6,6 +6,7 @@ const os = require('os');
 const fsp = fs.promises;
 const { spawn } = require('child_process');
 const crypto = require('crypto');
+const https = require('https');
 const botRuntimeFiles = ['server.js', 'bots/authBot.js', 'bots/adminBot.js', 'bots/downloadBot.js', 'lib/botPolling.js', 'lib/botLeader.js', 'lib/botBranding.js', 'lib/telegram.js', 'services/siteSettings.js', 'services/mediaDelivery.js'];
 function botSourceFingerprint() {
   const hash = crypto.createHash('sha256');
@@ -35,7 +36,7 @@ const multer = require('multer');
 const { pool, query, withTransaction, healthCheck, closePool } = require('./config/db');
 const { BotLeader } = require('./lib/botLeader');
 const { telegramBotUrl } = require('./lib/telegram');
-const { requestPassengerRestart } = require('./lib/deployRestart');
+const { requestPassengerRestart, deployRestartAfterResponse } = require('./lib/deployRestart');
 const { AppError, assert, asyncRoute } = require('./lib/errors');
 const { parseCatalogFilters, catalogFacets } = require('./lib/catalogFilters');
 const { createAliasIndex, expandAliases, displayCredits } = require('./lib/peopleAliases');
@@ -86,6 +87,10 @@ const { buildParseDraft, normalizeContentPayload, updateContentPayload } = requi
 const { contentStore } = require('./services/contentStoreIndex');
 const siteSettings = require('./services/siteSettings');
 const couponService = require('./services/coupons');
+const sessionService = require('./services/sessions');
+const referralService = require('./services/referrals');
+const appReleases = require('./services/appReleases');
+const telegramProfile = require('./services/telegramProfile');
 const { authBotService } = require('./bots/authBot');
 const { adminBotService } = require('./bots/adminBot');
 const { downloadBotService } = require('./bots/downloadBot');
@@ -211,6 +216,11 @@ const allowedOrigins = new Set(
     .map((origin) => origin.trim().replace(/^["']|["']$/g, '').replace(/\/$/, ''))
     .filter(Boolean),
 );
+if (allowedOrigins.size) {
+  // Printed once at boot: when a second domain "loads but every API call fails",
+  // this line shows exactly which origins the process accepted.
+  console.log(`CORS allowlist: ${[...allowedOrigins].join(', ')} (plus each request's own Host)`);
+}
 for (const origin of allowedOrigins) {
   // A path or a trailing slash turns into an origin that never matches, and every
   // cross-origin call then fails with 403 ORIGIN_REJECTED.
@@ -226,18 +236,65 @@ for (const origin of allowedOrigins) {
     console.warn(`CORS_ORIGINS entry ${JSON.stringify(origin)} is not a valid origin.`);
   }
 }
-app.use(cors({
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.has(origin.replace(/\/$/, '')) || (!isProduction && /^https?:\/\/localhost(?::\d+)?$/.test(origin))) {
-      return callback(null, true);
-    }
-    return callback(new AppError(403, 'ORIGIN_REJECTED', 'مبدأ درخواست مجاز نیست.'));
-  },
-  credentials: true,
-  methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Ad-Session'],
-  maxAge: 86400,
+// The same deployment is routinely reachable on several domains (a primary plus
+// aliases, or an old and a new one during a rename). Requests from any host that
+// reaches this very server are same-origin by definition, so they are allowed
+// without listing every alias first — otherwise a second domain loads the page
+// and then every API call fails with 403 ORIGIN_REJECTED. CORS_ORIGINS still
+// controls genuine cross-origin use (an app shell on another origin).
+function originHost(origin) {
+  try {
+    return new URL(origin).host.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+// The same deployment is routinely reachable on several domains (a primary plus
+// aliases, or old and new during a rename). A request whose Origin host equals
+// the Host header is same-origin by definition and must not need an allowlist
+// entry — otherwise the second domain loads the page and then every API call
+// fails with 403 ORIGIN_REJECTED. CORS_ORIGINS still governs genuinely
+// cross-origin callers (an app shell served from another origin).
+function sameHostAsRequest(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    return new URL(origin).host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+function originAllowed(origin, req) {
+  // `origin` is undefined for same-origin navigations and same-origin fetch.
+  if (!origin) return true;
+  const clean = origin.replace(/\/$/, '');
+  if (allowedOrigins.has(clean)) return true;
+  if (!isProduction && /^https?:\/\/localhost(?::\d+)?$/.test(origin)) return true;
+  // The request reached this server under a host, and the browser says the page
+  // came from that same host: same-origin, regardless of which alias is in .env.
+  try {
+    return new URL(clean).host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
+app.use((req, _res, next) => { req.originAllowed = originAllowed(req.headers.origin, req); next(); });
+app.use(cors((req, callback) => {
+  callback(null, {
+    origin: req.originAllowed,
+    credentials: true,
+    methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Ad-Session'],
+    maxAge: 86400,
+  });
 }));
+app.use((req, _res, next) => {
+  if (req.originAllowed) return next();
+  return next(new AppError(403, 'ORIGIN_REJECTED', 'مبدأ درخواست مجاز نیست.'));
+});
 app.use(cookieParser());
 app.use(bodyParser.json({ limit: '300kb', strict: true }));
 app.use(bodyParser.urlencoded({ extended: false, limit: '100kb' }));
@@ -247,7 +304,7 @@ const standardLimiter = rateLimit({
   limit: 180,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  message: { error: { code: 'RATE_LIMITED', message: 'درخواست‌ها بیش از حد مجاز است.' } },
+  message: { error: { code: 'RATE_LIMITED', message: 'درخواستها بیش از حد مجاز است.' } },
 });
 const authLimiter = rateLimit({
   windowMs: 10 * 60_000,
@@ -255,7 +312,7 @@ const authLimiter = rateLimit({
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   skipSuccessfulRequests: true,
-  message: { error: { code: 'AUTH_RATE_LIMITED', message: 'تلاش‌های ورود بیش از حد مجاز است.' } },
+  message: { error: { code: 'AUTH_RATE_LIMITED', message: 'تلاشهای ورود بیش از حد مجاز است.' } },
 });
 const downloadLimiter = rateLimit({
   windowMs: 60_000,
@@ -320,7 +377,7 @@ function contentDto(row) {
 
 function mediaDto(row) {
   const audioLabels = {
-    dubbed: 'دوبله', hard_sub: 'زیرنویس چسبیده', soft_sub: 'سافت‌ساب', original: 'زبان اصلی',
+    dubbed: 'دوبله', hard_sub: 'زیرنویس چسبیده', soft_sub: 'سافتساب', original: 'زبان اصلی',
   };
   return {
     id: row.public_id,
@@ -373,6 +430,11 @@ function safePublicUrl(value) {
   }
 }
 
+// Identify the running code. Bumped with the frontend asset versions so an operator
+// can tell "the deploy did nothing" from "the browser is showing a cached copy".
+const BUILD_ID = process.env.BUILD_ID || '2026-12-22-transparent-system-nav-telegram-dock';
+const bootedAt = new Date();
+
 app.get('/api/health', asyncRoute(async (_req, res) => {
   const demoMode = process.env.DEMO_DATA === '1';
   let database;
@@ -399,6 +461,14 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     status: healthy ? 'ok' : 'degraded',
+    // Which code is actually running. A host that still serves the old bundle
+    // answers with the old build id, so "I deployed but nothing changed" stops
+    // being a guess: open /api/health and compare, no admin login needed.
+    build: {
+      id: BUILD_ID,
+      bootedAt: bootedAt.toISOString(),
+      assetVersions: { styles: 34, app: 31, boot: 4 },
+    },
     database,
     bots,
     timestamp: new Date().toISOString(),
@@ -445,7 +515,7 @@ app.post('/api/auth/verify', asyncRoute(async (req, res) => {
   const user = await withTransaction(async (connection) => {
     const [codes] = await connection.execute(
       `SELECT lc.id AS code_id, lc.user_id, lc.failed_attempts,
-              u.id, u.tg_user_id, u.tg_chat_id, u.account_name, u.tg_username, u.role, u.status, u.created_at
+              u.id, u.tg_user_id, u.tg_chat_id, u.account_name, u.tg_username, u.tg_photo_url, u.role, u.status, u.created_at
        FROM login_codes lc
        JOIN users u ON u.id = lc.user_id
        WHERE lc.code_hash = :codeHash
@@ -472,19 +542,66 @@ app.post('/api/auth/verify', asyncRoute(async (req, res) => {
     return row;
   }, { isolationLevel: 'READ COMMITTED' });
 
-  const token = signUserToken(user);
+  const sessionId = await sessionService.createSession(user.id, req);
+
+  // Referral attribution happens only for the account's first login, and only
+  // when the login bot passed the invite code along.
+  let referral = null;
+  if (req.body?.inviteCode) {
+    try {
+      const bound = await referralService.bindInviter(user.id, req.body.inviteCode);
+      if (bound) referral = { claimed: true };
+    } catch (error) {
+      console.warn('Referral could not be recorded:', error.code || error.message);
+    }
+  }
+  // A friend counts as "joined" only once they actually sign in, so the inviter's
+  // reward waits for a real second person rather than a bare click on the link.
+  // settleReward is idempotent; the ledger's unique key is the final guard.
+  try {
+    const settings = await siteSettings.read();
+    if (settings['referral.enabled'] !== '0') {
+      const reward = await referralService.settleReward(user.id, Number(settings['referral.reward_amount'] || 0));
+      if (reward) referral = { ...(referral || {}), rewarded: true, amount: reward.reward };
+    }
+  } catch (error) {
+    console.warn('Referral reward could not be settled:', error.code || error.message);
+  }
+
+  // The avatar is a nice-to-have; never delay login for it.
+  if (!user.tg_photo_url) {
+    telegramProfile.syncProfilePhoto({ tgUserId: user.tg_user_id, userId: user.id })
+      .catch((error) => console.warn('Telegram profile photo skipped:', error.message));
+  }
+
+  const token = signUserToken(user, { sessionId });
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     token,
+    sessionId: sessionId || null,
+    referral,
     user: {
       id: String(user.id),
       accountName: user.account_name,
       role: 'user',
       isAdvertiser: true,
       createdAt: user.created_at,
+      profilePhotoUrl: user.tg_photo_url || null,
     },
   });
 }));
+
+// The account page needs the Telegram avatar here too, and the column is only
+// guaranteed after the 2026-12 migration; a missing column just means no avatar.
+async function profilePhotoFor(user) {
+  try {
+    const rows = await query('SELECT tg_photo_url FROM users WHERE id = :id LIMIT 1', { id: user.id });
+    return rows[0]?.tg_photo_url || null;
+  } catch (error) {
+    if (['ER_BAD_FIELD_ERROR', 'ER_NO_SUCH_TABLE'].includes(error.code)) return null;
+    throw error;
+  }
+}
 
 app.get('/api/me', requireUser, asyncRoute(async (req, res) => {
   const rows = await query(
@@ -492,16 +609,96 @@ app.get('/api/me', requireUser, asyncRoute(async (req, res) => {
     { id: req.user.id },
   );
   const wallet = rows[0] ? { balance: Number(rows[0].balance), currency: rows[0].currency } : { balance: 0, currency: 'IRR' };
+  const profilePhotoUrl = await profilePhotoFor(req.user);
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     user: {
       id: String(req.user.id),
       accountName: req.user.account_name,
+      telegramUsername: req.user.tg_username || null,
+      profilePhotoUrl,
       role: 'user',
       isAdvertiser: true,
       createdAt: req.user.created_at,
+      sessionId: req.user.sessionId || null,
       wallet,
     },
+  });
+}));
+
+// ---------------------------------------------------------------------------
+// Account: referral program, active sessions, app updates
+// ---------------------------------------------------------------------------
+
+app.get('/api/me/referral', requireUser, asyncRoute(async (req, res) => {
+  const settings = await siteSettings.read();
+  const enabled = settings['referral.enabled'] !== '0';
+  const rewardAmount = Number(settings['referral.reward_amount'] || 0);
+  let payload = { enabled, title: settings['referral.title'], rewardAmount, code: null, inviteUrl: null, invited: 0, rewarded: 0 };
+  if (enabled) {
+    const summary = await referralService.summary(req.user.id);
+    const origin = String(process.env.PUBLIC_APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
+    payload = {
+      ...payload,
+      code: summary.code,
+      inviteUrl: `${origin}/?invite=${encodeURIComponent(summary.code)}`,
+      invited: summary.invited,
+      rewarded: summary.rewarded,
+    };
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(payload);
+}));
+
+app.get('/api/me/sessions', requireUser, asyncRoute(async (req, res) => {
+  const items = await sessionService.listSessions(req.user.id);
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    currentSessionId: req.user.sessionId || null,
+    items: items.map((row) => ({
+      id: row.id,
+      platform: row.platform,
+      deviceName: row.deviceName,
+      createdAt: row.createdAt,
+      lastSeenAt: row.lastSeenAt,
+      current: row.id === req.user.sessionId,
+    })),
+  });
+}));
+
+app.delete('/api/me/sessions/:sessionId', requireUser, asyncRoute(async (req, res) => {
+  const sessionId = asString(req.params.sessionId, 'شناسه نشست', { min: 8, max: 64 });
+  const ended = await sessionService.revokeSession(req.user.id, sessionId);
+  assert(ended, 404, 'SESSION_NOT_FOUND', 'این نشست پیدا نشد یا پیشتر بسته شده است.');
+  res.json({ ok: true, endedCurrent: sessionId === req.user.sessionId });
+}));
+
+app.post('/api/me/sessions/revoke-others', requireUser, asyncRoute(async (req, res) => {
+  const ended = await sessionService.revokeOtherSessions(req.user.id, req.user.sessionId || null);
+  res.json({ ok: true, ended });
+}));
+
+// The public update feed. Apps call it on launch with their installed version.
+app.get('/api/app/release', asyncRoute(async (req, res) => {
+  const settings = await siteSettings.read();
+  const manifest = appReleases.readManifest(settings);
+  const release = appReleases.resolveRelease(manifest, {
+    platform: req.query.platform,
+    versionCode: req.query.versionCode,
+    versionName: req.query.versionName,
+    abi: req.query.abi,
+  });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(release);
+}));
+
+app.get('/api/app/releases', asyncRoute(async (req, res) => {
+  const manifest = appReleases.readManifest(await siteSettings.read());
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    android: appReleases.latestFor(manifest, 'android'),
+    windows: appReleases.latestFor(manifest, 'windows'),
+    built: appReleases.packageVersion(),
   });
 }));
 
@@ -837,6 +1034,22 @@ app.post('/api/contents/:assetId/views', asyncRoute(async (req, res) => {
   res.json(result);
 }));
 
+// Native players send one UUID when playback actually starts; retries and player
+// lifecycle callbacks are deduplicated and only aggregate counts are exposed.
+app.post('/api/contents/:assetId/play-events', optionalUser, asyncRoute(async (req, res) => {
+  const assetId = asString(req.params.assetId, 'شناسه اثر', { min: 36, max: 36 });
+  const sessionId = asString(req.body?.sessionId, 'شناسه نشست پخش', { min: 36, max: 36 }).toLowerCase();
+  assert(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(sessionId), 422, 'INVALID_PLAY_SESSION', 'شناسه نشست پخش معتبر نیست.');
+  const content = await query("SELECT id FROM contents WHERE asset_uuid=:assetId AND status='published' LIMIT 1", { assetId });
+  assert(content[0], 404, 'CONTENT_NOT_FOUND', 'اثر پیدا نشد.');
+  const result = await query(`INSERT IGNORE INTO content_play_receipts (content_id, session_id, user_id)
+    VALUES (:contentId, :sessionId, :userId)`, {
+    contentId: content[0].id, sessionId, userId: req.user?.id || null,
+  });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ counted: Boolean(result.affectedRows) });
+}));
+
 // Only playback URLs are public here; Telegram delivery links and owner data stay private.
 app.get('/api/contents/:assetId/player-sources', asyncRoute(async (req, res) => {
   const assetId = asString(req.params.assetId, 'شناسه اثر', { min: 36, max: 36 });
@@ -848,7 +1061,7 @@ app.get('/api/contents/:assetId/player-sources', asyncRoute(async (req, res) => 
       id: link.id, season: link.season ?? null, episode: link.episode ?? null,
       episodeTitle: link.title || null, version: version.title || null,
       resolution: version.resolution || null, quality: link.label || null,
-      audioLabel: version.kind === 'dub' ? 'دوبله' : 'سافت‌ساب',
+      audioLabel: version.kind === 'dub' ? 'دوبله' : 'سافتساب',
       streamUrl: link.streamUrl, subtitleUrl: link.subtitleUrl || null, audioUrl: link.dubUrl || null,
     })));
   for (const item of detail.botMedia || []) {
@@ -872,7 +1085,7 @@ app.get('/api/contents/:assetId/media-options', asyncRoute(async (req, res) => {
       episodeTitle: link.title,
       version: version.title,
       audioType: version.kind === 'dub' ? 'dubbed' : 'soft_sub',
-      audioLabel: version.kind === 'dub' ? 'دوبله' : 'سافت‌ساب',
+      audioLabel: version.kind === 'dub' ? 'دوبله' : 'سافتساب',
       subtitleType: version.kind === 'dub' ? 'none' : 'separate',
       resolution: version.resolution || version.title,
       quality: link.label,
@@ -907,7 +1120,7 @@ app.get('/api/contents/:assetId/media-options', asyncRoute(async (req, res) => {
     try { mediaAdmin.parseTelegramMessage(row.telegram_url); return true; } catch { return false; }
   }).map(row => ({ id:row.public_id, season:row.season_number, episode:row.episode_number,
     episodeTitle:row.episode_title, version:row.version_title, audioType:row.kind === 'dub' ? 'dubbed' : 'soft_sub',
-    audioLabel:row.kind === 'dub' ? 'دوبله' : 'سافت‌ساب', subtitleType:row.subtitle_url ? 'separate' : 'none',
+    audioLabel:row.kind === 'dub' ? 'دوبله' : 'سافتساب', subtitleType:row.subtitle_url ? 'separate' : 'none',
     resolution:row.resolution || row.version_title, quality:row.label, encoder:null, fileSizeBytes:0,
     sizeText:row.size_text, subtitleFileSizeBytes:null, streamUrl:row.stream_url }));
   res.setHeader('Cache-Control', 'no-store');
@@ -1021,8 +1234,8 @@ app.post('/api/download', requireUser, asyncRoute(async (req, res) => {
     telegramLink: telegramBotUrl(process.env.DOWNLOAD_BOT_USERNAME),
     downloadBotUrl: telegramBotUrl(process.env.DOWNLOAD_BOT_USERNAME),
     message: result.deliveryMethod === 'telegram_link'
-      ? `لینک فایل به گفت‌وگوی شما با ربات ${settings['site.name'] || 'سایت'} ارسال شد.`
-      : `فایل به گفت‌وگوی شما با ربات ${settings['site.name'] || 'سایت'} ارسال شد.`,
+      ? `لینک فایل به گفتوگوی شما با ربات ${settings['site.name'] || 'سایت'} ارسال شد.`
+      : `فایل به گفتوگوی شما با ربات ${settings['site.name'] || 'سایت'} ارسال شد.`,
   });
 }));
 
@@ -1030,6 +1243,8 @@ app.get('/api/ads/serve', optionalUser, asyncRoute(async (req, res) => {
   // Old clients can still ask for the retired video pause slot. Never serve it.
   if (req.query.placement === 'pause_overlay') return res.json({ ad: null });
   const placement = asEnum(req.query.placement, 'جایگاه', adSettingsLib.PLACEMENT_KEYS);
+  const requestedDevice = ['android', 'mobile', 'desktop'].includes(String(req.query.device || '').toLowerCase())
+    ? String(req.query.device).toLowerCase() : 'all';
   if (placement === 'link_file_button') return res.json({ ad:null }); // Served only with Telegram deliveries.
   const settings = await adPlatform.readSettings().catch(() => ({ ...adSettingsLib.DEFAULTS }));
   const policy = adSettingsLib.adPolicy(settings);
@@ -1039,7 +1254,7 @@ app.get('/api/ads/serve', optionalUser, asyncRoute(async (req, res) => {
   ).catch(() => []);
   if (!slot[0] || !slot[0].is_enabled || !slot[0].is_active) return res.json({ ad: null });
   const rows = await query(
-    `SELECT a.public_id, a.headline, a.body, ap.placement, a.asset_type, a.creative_url,
+    `SELECT a.public_id, a.headline, a.body, ap.placement, a.asset_type, a.creative_url, a.targeting,
             a.target_url, a.skip_after_seconds, a.duration_seconds, a.budget, a.spent,
             a.owner_campaign, a.creative_revision, ap.bid_multiplier
      FROM ad_campaign_placements ap JOIN ads a ON a.id = ap.ad_id
@@ -1050,7 +1265,24 @@ app.get('/api/ads/serve', optionalUser, asyncRoute(async (req, res) => {
     { placement },
   );
   if (!rows.length) return res.json({ ad: null });
-  const row = chooseAd(rows);
+  const targetingFor = (row) => parseJsonColumn(row.targeting, {}) || {};
+  const eligible = rows.filter((row) => {
+    const target = targetingFor(row).deviceTarget || 'all';
+    if (target === 'all') return true;
+    if (requestedDevice === 'all') return false;
+    if (target === 'mobile') return requestedDevice === 'mobile' || requestedDevice === 'android';
+    return target === requestedDevice;
+  });
+  if (!eligible.length) return res.json({ ad: null });
+  // A device-specific campaign takes precedence; general inventory is a fallback.
+  const focused = eligible.filter((row) => (targetingFor(row).deviceTarget || 'all') !== 'all');
+  const row = chooseAd(focused.length ? focused : eligible);
+  const targeting = targetingFor(row);
+  const creativeUrl = requestedDevice === 'desktop'
+    ? (targeting.desktopCreativeUrl || row.creative_url)
+    : ['mobile', 'android'].includes(requestedDevice)
+      ? (targeting.mobileCreativeUrl || row.creative_url)
+      : row.creative_url;
   const adSession = createAdSession(row.public_id, { placement, revision:Number(row.creative_revision || 0) });
   res.setHeader('Cache-Control', 'no-store');
   res.json({
@@ -1060,7 +1292,7 @@ app.get('/api/ads/serve', optionalUser, asyncRoute(async (req, res) => {
       body: row.body,
       placement: row.placement,
       assetType: row.asset_type,
-      creativeUrl: row.creative_url,
+      creativeUrl,
       tunnelUrl: `/api/ad-tunnel/${encodeURIComponent(row.public_id)}?session=${encodeURIComponent(adSession)}`,
       skipAfterSeconds: Number(row.skip_after_seconds ?? policy.skipAfterSeconds),
       durationSeconds: Number(row.duration_seconds || policy.defaultVideoDuration),
@@ -1186,7 +1418,7 @@ app.get('/api/ad-tunnel/:adId', asyncRoute(async (req, res) => {
 <title>${escapeHtml(ad.headline)} | Filmwork</title>
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Vazirmatn:wght@400;600;800&display=swap');
-:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#000;color:#fff;font-family:Vazirmatn,sans-serif;display:grid;place-items:center;padding:24px}.card{width:min(640px,100%);background:#121214;border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:16px;box-shadow:0 28px 80px rgba(0,0,0,.8)}img,video{width:100%;max-height:60vh;object-fit:cover;border-radius:17px;background:#09090b}.eyebrow{color:#c084fc;font-size:12px;font-weight:800;letter-spacing:.06em;margin:12px 2px 0}.copy{white-space:pre-wrap;color:#d4d4d8;line-height:1.9}.actions{display:grid;gap:10px;margin-top:18px}.button{text-align:center;text-decoration:none;color:#fff;padding:13px 18px;border-radius:999px;font-weight:800;border:1px solid rgba(255,255,255,.12)}.primary{background:linear-gradient(135deg,#e50914,#ff2e63,#9333ea)}.secondary{background:rgba(255,255,255,.07)}small{display:block;text-align:center;color:#71717a;margin-top:16px}</style></head><body><main class="card">${media}<p class="eyebrow">صفحه امن تبلیغ</p><h1>${escapeHtml(ad.headline)}</h1><div class="copy">${escapeHtml(ad.telegram_post_text || ad.body || '')}</div><div class="actions">${targetButton}${buttonHtml}</div><small>این صفحه بدون نیاز به باز کردن پست تلگرام نمایش داده می‌شود.</small></main></body></html>`);
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#000;color:#fff;font-family:Vazirmatn,sans-serif;display:grid;place-items:center;padding:24px}.card{width:min(640px,100%);background:#121214;border:1px solid rgba(255,255,255,.1);border-radius:24px;padding:16px;box-shadow:0 28px 80px rgba(0,0,0,.8)}img,video{width:100%;max-height:60vh;object-fit:cover;border-radius:17px;background:#09090b}.eyebrow{color:#c084fc;font-size:12px;font-weight:800;letter-spacing:.06em;margin:12px 2px 0}.copy{white-space:pre-wrap;color:#d4d4d8;line-height:1.9}.actions{display:grid;gap:10px;margin-top:18px}.button{text-align:center;text-decoration:none;color:#fff;padding:13px 18px;border-radius:999px;font-weight:800;border:1px solid rgba(255,255,255,.12)}.primary{background:linear-gradient(135deg,#e50914,#ff2e63,#9333ea)}.secondary{background:rgba(255,255,255,.07)}small{display:block;text-align:center;color:#71717a;margin-top:16px}</style></head><body><main class="card">${media}<p class="eyebrow">صفحه امن تبلیغ</p><h1>${escapeHtml(ad.headline)}</h1><div class="copy">${escapeHtml(ad.telegram_post_text || ad.body || '')}</div><div class="actions">${targetButton}${buttonHtml}</div><small>این صفحه بدون نیاز به باز کردن پست تلگرام نمایش داده میشود.</small></main></body></html>`);
 }));
 
 const allowedUploadMimes = new Map([
@@ -1203,7 +1435,7 @@ const upload = multer({
   }),
   limits: { fileSize: Math.max(1, Math.min(100, Number(process.env.MAX_UPLOAD_MB || 25))) * 1024 * 1024, files: 1 },
   fileFilter: (_req, file, callback) => {
-    if (!allowedUploadMimes.has(file.mimetype)) return callback(new AppError(422, 'INVALID_CREATIVE_TYPE', 'فرمت فایل تبلیغ پشتیبانی نمی‌شود.'));
+    if (!allowedUploadMimes.has(file.mimetype)) return callback(new AppError(422, 'INVALID_CREATIVE_TYPE', 'فرمت فایل تبلیغ پشتیبانی نمیشود.'));
     callback(null, true);
   },
 });
@@ -1230,11 +1462,11 @@ app.use('/uploads', (req, res, next) => {
 
 app.get('/api/advertiser/profile', requireUser, requireRole('advertiser'), asyncRoute(async (req, res) => {
   await settleExpiredCampaigns(req.user.id);
-  const [walletRows, campaignRows, transactionRows, analyticsRows] = await Promise.all([
+  const [walletRows, campaignRows, transactionRows, analyticsRows, siteStatsRows] = await Promise.all([
     query('SELECT balance, currency FROM advertiser_wallets WHERE user_id = :userId LIMIT 1', { userId: req.user.id }),
     query(
       `SELECT a.public_id, a.campaign_name, a.headline, a.placement, a.asset_type,
-              a.creative_url, a.body, a.target_url, a.telegram_post_text, a.telegram_buttons, a.skip_after_seconds, a.bid_multiplier,
+              a.creative_url, a.body, a.target_url, a.telegram_post_text, a.telegram_buttons, a.targeting, a.skip_after_seconds, a.bid_multiplier,
               a.telegram_click_mode, a.landing_mode, a.budget, CAST(a.budget AS CHAR) AS budget_exact, a.spent, a.status, a.starts_at, a.ends_at, a.created_at, a.review_note,
               (SELECT e.revision_id FROM ad_campaign_edits e WHERE e.ad_id=a.id) AS edit_revision,
               (SELECT e.payload FROM ad_campaign_edits e WHERE e.ad_id=a.id) AS edit_payload,
@@ -1258,18 +1490,35 @@ app.get('/api/advertiser/profile', requireUser, requireRole('advertiser'), async
       (SELECT COUNT(*) FROM ad_events e JOIN ads a ON a.id = e.ad_id WHERE a.advertiser_id = :userId AND a.owner_campaign = FALSE AND e.event_type = 'skip') AS skips,
       ((SELECT COALESCE(SUM(spent), 0) FROM ads WHERE advertiser_id = :userId AND owner_campaign = FALSE) + (SELECT COALESCE(SUM(spent), 0) FROM ad_financial_archive WHERE advertiser_id = :userId AND owner_campaign = FALSE)) AS spent`,
       { userId: req.user.id }),
+    query(`SELECT
+      (SELECT COALESCE(SUM(view_count),0) FROM contents WHERE status='published') AS views_total,
+      (SELECT COALESCE(SUM(view_count),0) FROM contents WHERE status='published' AND content_type='movie') AS views_movies,
+      (SELECT COALESCE(SUM(view_count),0) FROM contents WHERE status='published' AND content_type='series') AS views_series,
+      (SELECT COUNT(*) FROM download_history dh LEFT JOIN media_links ml ON ml.id=dh.media_link_id LEFT JOIN content_version_links vcl ON vcl.id=dh.manual_version_link_id LEFT JOIN content_versions cv ON cv.id=vcl.version_id JOIN contents c ON c.id=COALESCE(ml.content_id,cv.content_id) WHERE c.status='published') AS downloads_total,
+      (SELECT COUNT(*) FROM download_history dh LEFT JOIN media_links ml ON ml.id=dh.media_link_id LEFT JOIN content_version_links vcl ON vcl.id=dh.manual_version_link_id LEFT JOIN content_versions cv ON cv.id=vcl.version_id JOIN contents c ON c.id=COALESCE(ml.content_id,cv.content_id) WHERE c.status='published' AND c.content_type='movie') AS downloads_movies,
+      (SELECT COUNT(*) FROM download_history dh LEFT JOIN media_links ml ON ml.id=dh.media_link_id LEFT JOIN content_version_links vcl ON vcl.id=dh.manual_version_link_id LEFT JOIN content_versions cv ON cv.id=vcl.version_id JOIN contents c ON c.id=COALESCE(ml.content_id,cv.content_id) WHERE c.status='published' AND c.content_type='series') AS downloads_series,
+      (SELECT COUNT(*) FROM content_play_receipts r JOIN contents c ON c.id=r.content_id WHERE c.status='published') AS plays_total,
+      (SELECT COUNT(*) FROM content_play_receipts r JOIN contents c ON c.id=r.content_id WHERE c.status='published' AND c.content_type='movie') AS plays_movies,
+      (SELECT COUNT(*) FROM content_play_receipts r JOIN contents c ON c.id=r.content_id WHERE c.status='published' AND c.content_type='series') AS plays_series`),
   ]);
   const totals = analyticsRows[0] || {};
   const analytics = Object.fromEntries(['impressions', 'clicks', 'completes', 'skips', 'spent'].map((key) => [key, Number(totals[key] || 0)]));
   analytics.ctr = analytics.impressions > 0
     ? Number(((analytics.clicks / analytics.impressions) * 100).toFixed(2))
     : 0;
+  const siteRaw = siteStatsRows[0] || {};
+  const siteStats = {
+    views: { total: Number(siteRaw.views_total || 0), movies: Number(siteRaw.views_movies || 0), series: Number(siteRaw.views_series || 0) },
+    downloads: { total: Number(siteRaw.downloads_total || 0), movies: Number(siteRaw.downloads_movies || 0), series: Number(siteRaw.downloads_series || 0) },
+    plays: { total: Number(siteRaw.plays_total || 0), movies: Number(siteRaw.plays_movies || 0), series: Number(siteRaw.plays_series || 0) },
+  };
   res.setHeader('Cache-Control', 'no-store');
   res.json({
     wallet: walletRows[0]
       ? { balance: Number(walletRows[0].balance), currency: walletRows[0].currency }
       : { balance: 0, currency: 'IRR' },
     analytics,
+    siteStats,
     campaigns: campaignRows.map((row) => ({
       id: row.public_id,
       name: row.campaign_name,
@@ -1279,6 +1528,9 @@ app.get('/api/advertiser/profile', requireUser, requireRole('advertiser'), async
       landingMode: row.landing_mode,
       assetType: row.asset_type,
       creativeUrl: row.creative_url,
+      deviceTarget: parseJsonColumn(row.targeting, {})?.deviceTarget || 'all',
+      mobileCreativeUrl: parseJsonColumn(row.targeting, {})?.mobileCreativeUrl || '',
+      desktopCreativeUrl: parseJsonColumn(row.targeting, {})?.desktopCreativeUrl || '',
       telegramClickMode: row.telegram_click_mode,
       body:row.body, targetUrl:row.target_url, telegramPostText:row.telegram_post_text,
       telegramButtons:parseJsonColumn(row.telegram_buttons, []), bidMultiplier:Number(row.bid_multiplier), skipAfterSeconds:Number(row.skip_after_seconds),
@@ -1328,7 +1580,7 @@ function parseButtons(value) {
   try {
     buttons = typeof value === 'string' ? JSON.parse(value) : value;
   } catch {
-    throw new AppError(422, 'INVALID_BUTTONS', 'ساختار دکمه‌های تبلیغ نامعتبر است.');
+    throw new AppError(422, 'INVALID_BUTTONS', 'ساختار دکمههای تبلیغ نامعتبر است.');
   }
   assert(Array.isArray(buttons) && buttons.length <= 12, 422, 'INVALID_BUTTONS', 'حداکثر ۱۲ دکمه مجاز است.');
   return buttons.map((button) => ({
@@ -1350,9 +1602,9 @@ async function validateAdvertiserCampaign(req, { isEdit = false, existing = null
   const startsAt = asDate(req.body?.startsAt, 'زمان شروع');
   const endsAt = asDate(req.body?.endsAt, 'زمان پایان');
   assert(endsAt > startsAt, 422, 'INVALID_CAMPAIGN_DATES', 'زمان پایان باید بعد از شروع باشد.');
-  if (!isEdit) assert(startsAt.getTime() >= Date.now() - 5 * 60_000, 422, 'CAMPAIGN_START_IN_PAST', 'زمان شروع نمی‌تواند در گذشته باشد.');
+  if (!isEdit) assert(startsAt.getTime() >= Date.now() - 5 * 60_000, 422, 'CAMPAIGN_START_IN_PAST', 'زمان شروع نمیتواند در گذشته باشد.');
   else assert(endsAt.getTime() > Date.now(), 422, 'CAMPAIGN_EXPIRED', 'زمان پایان باید در آینده باشد.');
-  assert(endsAt.getTime() - startsAt.getTime() <= 180 * 86400_000, 422, 'CAMPAIGN_TOO_LONG', 'مدت کمپین نمی‌تواند بیشتر از ۱۸۰ روز باشد.');
+  assert(endsAt.getTime() - startsAt.getTime() <= 180 * 86400_000, 422, 'CAMPAIGN_TOO_LONG', 'مدت کمپین نمیتواند بیشتر از ۱۸۰ روز باشد.');
   const skipAfter = Math.round(asPositiveNumber(req.body?.skipAfterSeconds ?? 5, 'زمان رد کردن', { min: 0, max: 30 }));
   let targetUrl = asHttpUrl(req.body?.targetUrl, 'نشانی مقصد', { optional: placement !== 'link_file_button', httpsOnly: isProduction });
   const clickMode = placement === 'link_file_button' ? asEnum(req.body?.telegramClickMode || 'tracked', 'شیوهٔ هدایت', ['tracked','direct']) : 'tracked';
@@ -1363,6 +1615,19 @@ async function validateAdvertiserCampaign(req, { isEdit = false, existing = null
   const telegramPostText = asString(req.body?.telegramPostText, 'متن صفحه واسط', { max: 5000, optional: true });
 
   const slotMetaAsset = adSettingsLib.placementMeta(placement).asset;
+  const hasResponsivePlacement = placements.some((key) => Boolean(adSettingsLib.placementMeta(key)?.responsiveDimensions));
+  const deviceTarget = hasResponsivePlacement
+    ? asEnum(req.body?.deviceTarget || 'all', 'هدفگیری دستگاه', ['all', 'mobile', 'android', 'desktop'])
+    : 'all';
+  const mobileCreativeUrl = hasResponsivePlacement
+    ? asHttpUrl(req.body?.mobileCreativeUrl, 'تبلیغ موبایل', { optional: true, httpsOnly: isProduction })
+    : '';
+  const desktopCreativeUrl = hasResponsivePlacement
+    ? asHttpUrl(req.body?.desktopCreativeUrl, 'تبلیغ دسکتاپ', { optional: true, httpsOnly: isProduction })
+    : '';
+  const targeting = hasResponsivePlacement
+    ? JSON.stringify({ deviceTarget, mobileCreativeUrl, desktopCreativeUrl })
+    : null;
   let creativeUrl;
   let assetType;
   let creativeLocalPath = null;
@@ -1374,9 +1639,15 @@ async function validateAdvertiserCampaign(req, { isEdit = false, existing = null
   } else if (['text','link'].includes(adSettingsLib.placementMeta(placement).asset)) {
     creativeUrl = ''; assetType = 'image';
   } else {
+    const deviceCreativeCanStandAlone = (deviceTarget === 'android' || deviceTarget === 'mobile') && mobileCreativeUrl
+      || deviceTarget === 'desktop' && desktopCreativeUrl;
     creativeUrl = isEdit && existing && req.body?.creativeUrl === existing.creative_url && adSettingsLib.placementMeta(existing.placement)?.asset === slotMetaAsset
-      ? existing.creative_url : asHttpUrl(req.body?.creativeUrl, 'فایل تبلیغ', { httpsOnly: isProduction });
+      ? existing.creative_url : asHttpUrl(req.body?.creativeUrl, 'فایل تبلیغ', { optional: Boolean(deviceCreativeCanStandAlone), httpsOnly: isProduction });
     assetType = asEnum(req.body?.assetType, 'نوع فایل', ['video', 'image']);
+    const effectiveCreative = deviceTarget === 'all' ? creativeUrl
+      : ['android', 'mobile'].includes(deviceTarget) ? (mobileCreativeUrl || creativeUrl)
+        : (desktopCreativeUrl || creativeUrl);
+    assert(effectiveCreative, 422, 'CREATIVE_REQUIRED', 'فایل اصلی یا فایل متناسب با دستگاه هدف لازم است.');
   }
   const slotMeta = adSettingsLib.placementMeta(placement);
   const bid = normalizeBid(req.body?.bidMultiplier, placement, adPolicy.maxPriorityMultiplier);
@@ -1404,7 +1675,7 @@ async function validateAdvertiserCampaign(req, { isEdit = false, existing = null
   }
 
   if (isEdit && !req.file && existing && creativeUrl === existing.creative_url && slotMetaAsset === adSettingsLib.placementMeta(existing.placement)?.asset) creativeLocalPath = existing.creative_local_path || null;
-  return { placements, placement, adPolicy, campaignName, headline, body, budget, startsAt, endsAt, skipAfter, targetUrl, clickMode, landingMode, buttons, telegramPostText, creativeUrl, assetType, creativeLocalPath, slotMeta, bid };
+  return { placements, placement, adPolicy, campaignName, headline, body, budget, startsAt, endsAt, skipAfter, targetUrl, clickMode, landingMode, buttons, telegramPostText, creativeUrl, assetType, creativeLocalPath, slotMeta, bid, targeting, deviceTarget, mobileCreativeUrl, desktopCreativeUrl };
 }
 
 app.post('/api/advertiser/campaigns/:adId/edit', requireUser, requireRole('advertiser'), upload.single('creative'), asyncRoute(async (req,res) => {
@@ -1431,7 +1702,7 @@ app.post(
   asyncRoute(async (req, res) => {
     let uploadedPath = req.file?.path || null;
     try {
-      const { placements, placement, adPolicy, campaignName, headline, body, budget, startsAt, endsAt, skipAfter, targetUrl, clickMode, landingMode, buttons, telegramPostText, creativeUrl, assetType, creativeLocalPath, slotMeta, bid } = await validateAdvertiserCampaign(req);
+      const { placements, placement, adPolicy, campaignName, headline, body, budget, startsAt, endsAt, skipAfter, targetUrl, clickMode, landingMode, buttons, telegramPostText, creativeUrl, assetType, creativeLocalPath, slotMeta, bid, targeting } = await validateAdvertiserCampaign(req);
 
       const publicId = crypto.randomUUID();
       const created = await withTransaction(async (connection) => {
@@ -1443,7 +1714,7 @@ app.post(
             'SELECT *, CAST(price_per_thousand AS CHAR) AS price_exact, (CAST(:budget AS DECIMAL(20,5)) >= minimum_budget) AS budget_sufficient FROM ad_placement_prices WHERE placement = :placement AND is_active = TRUE AND is_enabled = TRUE FOR UPDATE',
             { placement:key, budget },
           );
-          assert(rows[0], 422, 'PLACEMENT_UNAVAILABLE', 'یکی از جایگاه‌های انتخاب‌شده فعال نیست.');
+          assert(rows[0], 422, 'PLACEMENT_UNAVAILABLE', 'یکی از جایگاههای انتخابشده فعال نیست.');
           assert(rows[0].budget_sufficient, 422, 'BUDGET_TOO_LOW', `حداقل بودجهٔ جایگاه ${rows[0].display_name_fa} ${Number(rows[0].minimum_budget).toLocaleString('fa-IR')} ریال است.`);
           prices.set(key, rows[0]);
         }
@@ -1466,11 +1737,11 @@ app.post(
         const [adResult] = await connection.execute(
           `INSERT INTO ads
             (public_id, advertiser_id, campaign_name, headline, body, placement, asset_type,
-             creative_url, creative_local_path, target_url, telegram_click_mode, landing_mode, telegram_post_text, telegram_buttons,
+             creative_url, creative_local_path, target_url, telegram_click_mode, landing_mode, telegram_post_text, telegram_buttons, targeting,
              unit_price, bid_multiplier, budget, skip_after_seconds, duration_seconds, starts_at, ends_at, status)
            VALUES
             (:publicId, :userId, :campaignName, :headline, :body, :placement, :assetType,
-             :creativeUrl, :localPath, :targetUrl, :clickMode, :landingMode, :postText, :buttons,
+             :creativeUrl, :localPath, :targetUrl, :clickMode, :landingMode, :postText, :buttons, :targeting,
              ROUND(:basePrice * :bid, 2), :bid, :budget, :skipAfter, :duration, :startsAt, :endsAt, :status)`,
           {
             publicId,
@@ -1489,6 +1760,7 @@ app.post(
             status: adPolicy.autoApprove ? 'active' : 'pending',
             postText: telegramPostText,
             buttons: JSON.stringify(buttons),
+            targeting,
             basePrice: prices.get(placement).price_exact,
             bid,
             budget,
@@ -1664,20 +1936,129 @@ function deployBranch() {
   return String(process.env.GITHUB_BRANCH || 'main').trim();
 }
 
+// Share/cPanel hosts fail this call for three different reasons that all used to
+// surface as a bare "fetch failed": no outbound access, blocked DNS, and — most
+// often — a TLS handshake rejected by an outdated CA bundle
+// (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`). The last is not a network block at all:
+// `curl` and `git` succeed on the same host while Node's fetch does not. Talking
+// to GitHub over `node:https` lets the real reason reach the operator, and an
+// opt-in relaxed mode covers hosts whose CA store is beyond updating.
+const DEPLOY_HOSTS = new Set(['api.github.com', 'codeload.github.com']);
+
+function deployTimeoutMs() {
+  const value = Number(process.env.DEPLOY_TIMEOUT_MS || 15000);
+  return Number.isFinite(value) && value >= 2000 ? Math.min(value, 120000) : 15000;
+}
+
+function deployTlsMode() {
+  const mode = String(process.env.DEPLOY_TLS || 'strict').trim().toLowerCase();
+  return ['strict', 'relaxed'].includes(mode) ? mode : 'strict';
+}
+
+function deployTlsHint(error) {
+  const code = String(error?.code || error?.message || '');
+  if (/CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|ERR_TLS/i.test(code)) {
+    return 'گواهی TLS رد شد (bundle قدیمی CA روی هاست) — این خطای شبکه نیست. راهحل: در .env مقدار DEPLOY_TLS=relaxed را بگذارید و سرویس Node را ریاستارت کنید، یا CA هاست را بهروز کنید.';
+  }
+  if (/ENOTFOUND|EAI_AGAIN|ESERVFAIL/i.test(code)) {
+    return 'نام دامنه resolve نشد (DNS هاست). اگر هاست خروج آزاد ندارد، از «بهروزرسانی دستی» استفاده کنید.';
+  }
+  if (/ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ECONNRESET/i.test(code)) {
+    return 'اتصال خروجی به گیتهاب بسته است (فایروال هاست). از «بهروزرسانی دستی» یا git pull استفاده کنید.';
+  }
+  if (/ETIMEDOUT|ESOCKETTIMEDOUT/i.test(code)) {
+    return 'زمان اتصال به پایان رسید؛ یا شبکه هاست کند است یا خروج مسدود شده.';
+  }
+  return 'اگر هاست خروج آزاد ندارد، از «بهروزرسانی دستی» پایین صفحه یا فرمان git pull استفاده کنید.';
+}
+
+function githubNetworkError(error) {
+  const code = String(error?.code || '');
+  if (code === 'ETIMEDOUT' || code === 'ESOCKETTIMEDOUT') {
+    return new AppError(504, 'GITHUB_TIMEOUT', `اتصال به گیتهاب بیش از ${Math.round(deployTimeoutMs() / 1000)} ثانیه طول کشید. ${deployTlsHint(error)}`);
+  }
+  const tls = /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|UNABLE_TO_GET_ISSUER|ERR_TLS/i.test(code);
+  const detail = error?.code || error?.message || 'نامشخص';
+  return new AppError(502, tls ? 'GITHUB_TLS' : 'GITHUB_UNREACHABLE', `دسترسی سرور به گیتهاب برقرار نشد (${detail}). ${deployTlsHint(error)}`);
+}
+
+/**
+ * Minimal HTTPS GET mirroring the fetch response shape used below (`ok`,
+ * `status`, `json()`, `arrayBuffer()`), but reporting the underlying
+ * socket/TLS error instead of a generic "fetch failed".
+ */
+function githubRequest(url, { headers = {}, redirects = 3 } = {}) {
+  return new Promise((resolve, reject) => {
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      reject(new AppError(500, 'GITHUB_BAD_URL', 'آدرس گیتهاب نامعتبر است.'));
+      return;
+    }
+    // Guard rail: this helper only ever talks to GitHub, never to an arbitrary
+    // URL supplied by a request body.
+    if (!DEPLOY_HOSTS.has(parsed.hostname)) {
+      reject(new AppError(500, 'GITHUB_BAD_HOST', 'فقط api.github.com و codeload.github.com مجاز هستند.'));
+      return;
+    }
+    const request = https.request({
+      hostname: parsed.hostname,
+      path: `${parsed.pathname}${parsed.search}`,
+      method: 'GET',
+      headers,
+      timeout: deployTimeoutMs(),
+      // Relaxed mode exists only for hosts whose CA store cannot verify GitHub;
+      // it is opt-in via DEPLOY_TLS=relaxed and scoped to these two hosts.
+      ...(deployTlsMode() === 'relaxed' ? { rejectUnauthorized: false } : {}),
+    }, (response) => {
+      const status = response.statusCode || 0;
+      if (status >= 300 && status < 400 && response.headers.location && redirects > 0) {
+        response.resume();
+        githubRequest(new URL(response.headers.location, url).toString(), { headers, redirects: redirects - 1 }).then(resolve, reject);
+        return;
+      }
+      const chunks = [];
+      response.on('data', (chunk) => chunks.push(chunk));
+      response.on('error', (error) => reject(githubNetworkError(error)));
+      response.on('end', () => {
+        const body = Buffer.concat(chunks);
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          headers: response.headers,
+          arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+          text: async () => body.toString('utf8'),
+          json: async () => JSON.parse(body.toString('utf8')),
+        });
+      });
+    });
+    request.on('timeout', () => request.destroy(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
+    request.on('error', (error) => reject(githubNetworkError(error)));
+    request.end();
+  });
+}
+
 async function githubFetch(pathname) {
   const headers = {
     'User-Agent': 'filmwork-deploy',
     Accept: 'application/vnd.github+json',
   };
   if (process.env.GITHUB_TOKEN) headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  let response;
-  try {
-    response = await fetch(`https://api.github.com${pathname}`, { headers });
-  } catch (error) {
-    throw new AppError(502, 'GITHUB_UNREACHABLE', `دسترسی سرور به گیت‌هاب برقرار نشد (${error.message}). اگر host اجازه خروج نمی‌دهد، از «به‌روزرسانی دستی» پایین صفحه استفاده کنید.`);
+  const response = await githubRequest(`https://api.github.com${pathname}`, { headers });
+  if (response.status === 404) {
+    // GitHub answers 404 — not 401/403 — for a private repository when it is not
+    // authenticated. That is the single most common cause of a failed panel
+    // deploy, and "branch not found" sends the operator hunting in the wrong
+    // place, so say which of the two it is.
+    const tokenConfigured = Boolean(process.env.GITHUB_TOKEN);
+    if (!tokenConfigured) {
+      throw new AppError(502, 'GITHUB_NOT_AUTHORIZED', `گیتهاب مخزن ${process.env.GITHUB_REPO || ''} را پیدا نکرد؛ برای مخزن خصوصی این یعنی توکن تنظیم نشده. در .env مقدار GITHUB_TOKEN را بگذارید و سرویس Node را ریاستارت کنید. ساخت توکن: github.com/settings/personal-access-tokens/new — تنظیمات حساب شخصی، نه تنظیمات مخزن — با دسترسی Contents: Read-only. Deploy key بهجای این توکن کار نمیکند.`);
+    }
+    throw new AppError(502, 'GITHUB_BRANCH_NOT_FOUND', `شاخه یا مخزن پیدا نشد (${pathname})؛ توکن تنظیم شده ولی دسترسی به این مخزن ندارد یا نام شاخه اشتباه است. دسترسی Contents توکن و مقدار GITHUB_BRANCH را بررسی کنید.`);
   }
   if (!response.ok) {
-    throw new AppError(502, 'GITHUB_UNAVAILABLE', `ارتباط با گیت‌هاب ناموفق بود (${response.status}).`);
+    throw new AppError(502, 'GITHUB_UNAVAILABLE', `ارتباط با گیتهاب ناموفق بود (${response.status}).`);
   }
   return response;
 }
@@ -1687,11 +2068,20 @@ const deployState = { lastRunAt: null, lastResult: null, currentRef: null };
 app.get('/api/admin/deploy/status', requireAdmin, asyncRoute(async (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const repo = process.env.GITHUB_REPO || null;
+  const appRoot = path.resolve(__dirname, '..');
   const base = {
     configured: Boolean(repo),
     repo,
     branch: deployBranch(),
-    appRoot: path.resolve(__dirname, '..'),
+    appRoot,
+    // Hosts built by uploading a zip in File Manager have the files but no
+    // `.git`, so every `git` command the panel suggests fails outright. Detecting
+    // it lets the guide offer a path that actually exists on this host.
+    gitCheckout: fs.existsSync(path.join(appRoot, '.git')),
+    // `deployBranch()` falls back to 'main'. When the work lives on another
+    // branch, "apply on host" then reports success while copying the old tree —
+    // the update looks like a no-op. Say so instead of letting it silently pass.
+    branchConfigured: Boolean(String(process.env.GITHUB_BRANCH || '').trim()),
     lastRunAt: deployState.lastRunAt,
     lastResult: deployState.lastResult,
     botRuntime: { matchesDisk: runningBotFingerprint === botSourceFingerprint(), fingerprint: runningBotFingerprint.slice(0, 12), processId: process.pid, leader: botStatus.leader, status: { ...botStatus } },
@@ -1724,16 +2114,32 @@ app.post('/api/admin/deploy/github', requireAdmin, requireAdminCsrf, asyncRoute(
   const appRoot = path.resolve(__dirname, '..');
   const branchInfo = await (await githubFetch(`/repos/${repo}/branches/${encodeURIComponent(branch)}`)).json();
   const sha = branchInfo.commit.sha;
-  let archive;
-  try {
-    archive = await fetch(`https://codeload.github.com/${repo}/tar.gz/${sha}`, {
-      headers: process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {},
-    });
-  } catch (error) {
-    throw fail(`دریافت آرشیو از گیت‌هاب ممکن نشد (${error.message}).`);
+  // For a private repository, codeload.github.com does not honour the
+  // Authorization header and answers 404/403 even with a valid token. The
+  // documented path is the REST tarball endpoint, which returns a 302 to a
+  // short-lived signed codeload URL; githubRequest follows it. Pairing codeload
+  // with a token is the classic "the token is fine but it says 404" trap.
+  const archive = await githubRequest(
+    `https://api.github.com/repos/${repo}/tarball/${sha}`,
+    {
+      headers: {
+        ...(process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}),
+        Accept: 'application/vnd.github+json',
+        // GitHub answers 403 to archive requests that carry no User-Agent.
+        'User-Agent': 'filmwork-deploy',
+      },
+    },
+  );
+  if (archive.status === 403 || archive.status === 401) {
+    throw fail('گیتهاب دانلود آرشیو را رد کرد. توکن GITHUB_TOKEN منقضی شده یا دسترسی Contents ندارد.', 'GITHUB_NOT_AUTHORIZED');
   }
   if (!archive.ok) throw fail(`دریافت آرشیو ناموفق بود (${archive.status}).`, 'GITHUB_UNAVAILABLE');
-  const tarball = Buffer.from(await archive.arrayBuffer());
+  let tarball;
+  try {
+    tarball = Buffer.from(await archive.arrayBuffer());
+  } catch (error) {
+    throw fail(`آرشیو ناقص دریافت شد (${error.message}).`);
+  }
   const staging = await fsp.mkdtemp(path.join(os.tmpdir(), 'filmwork-deploy-'));
   const written = [];
   const skipped = [];
@@ -1772,17 +2178,20 @@ app.post('/api/admin/deploy/github', requireAdmin, requireAdminCsrf, asyncRoute(
       }
     };
     await walk('');
-    // Keep the prebuilt CSS in step with the Tailwind sources when they changed.
-    const cssChanged = written.some((file) => file.path === 'frontend/tailwind.css' || file.path === 'backend/tailwind.config.js');
-    // Passenger observes this marker on the next request. It cannot restart a
-    // separately launched process or replace a systemd/PM2 restart policy.
+    deployState.lastRunAt = new Date().toISOString();
+    // `files` is the list the panel renders after a reload, so keep the same shape
+    // the POST returns (a number here left the "last applied changes" card empty).
+    deployState.lastResult = { sha, branch, dryRun, files: written };
+
+    // The new code is on disk, but this process is still running the old modules.
+    // Writing `tmp/restart.txt` makes Passenger recycle the app on its next
+    // request — including *this* one if written now, which is exactly how a
+    // successful deploy produced a bare platform 502 and hid the update. The
+    // marker is therefore deferred until this response has been flushed.
     let restartRequested = false;
     if (!dryRun) {
-      await requestPassengerRestart(__dirname);
-      restartRequested = true;
+      restartRequested = deployRestartAfterResponse(res, __dirname);
     }
-    deployState.lastRunAt = new Date().toISOString();
-    deployState.lastResult = { sha, branch, dryRun, files: written.length, cssNeedsBuild: cssChanged };
     res.json({
       deployed: !dryRun,
       sha,
@@ -1790,9 +2199,15 @@ app.post('/api/admin/deploy/github', requireAdmin, requireAdminCsrf, asyncRoute(
       commit: branchInfo.commit.commit.message,
       files: written,
       skipped: skipped.slice(0, 50),
-      cssNeedsBuild: cssChanged,
+      // The repository ships the built stylesheet, so rebuilding CSS is only a
+      // fallback for checkouts that ignore the compiled file.
+      cssNeedsBuild: written.some((file) => file.path === 'frontend/tailwind.css'),
+      // A dependency change applied without `npm install` starts a process that
+      // crashes on the next require(), which looks like the deploy broke the site.
+      npmInstallNeeded: written.some((file) => file.path === 'backend/package.json' || file.path === 'backend/package-lock.json'),
       restartRequired: !dryRun,
       restartRequested,
+      restartAfterResponse: restartRequested,
     });
   } finally {
     await fsp.rm(staging, { recursive: true, force: true }).catch(() => {});
@@ -1811,7 +2226,7 @@ app.get('/api/admin/diagnostics', requireAdmin, asyncRoute(async (_req, res) => 
   };
   const check = (name, ok, detail) => report.checks.push({ name, ok, detail: detail || null });
   if (store.kind === 'demo') {
-    check('حالت نمایشی', true, 'DEMO_DATA=1 است؛ داده‌ها در حافظه نگه داشته می‌شوند و به دیتابیس وصل نمی‌شویم.');
+    check('حالت نمایشی', true, 'DEMO_DATA=1 است؛ دادهها در حافظه نگه داشته میشوند و به دیتابیس وصل نمیشویم.');
     res.json(report);
     return;
   }
@@ -1860,11 +2275,12 @@ app.get('/api/admin/diagnostics', requireAdmin, asyncRoute(async (_req, res) => 
     const ownerMissing = Object.entries(ownerRequired).flatMap(([table, columns]) => columns.map((column) => `${table}.${column}`).filter((key) => !existingOwnerColumns.has(key)));
     report.migrations.ownerConsoleV2 = ownerMissing.length === 0;
     check('ساختار پنل نسخه ۲', report.migrations.ownerConsoleV2,
-      ownerMissing.length ? `ستون‌های موجودنشده: ${ownerMissing.join('، ')}. فایل قدیمی migration را دوباره کامل اجرا نکنید؛ ابتدا از دیتابیس پشتیبان بگیرید و ساختار را بررسی کنید.` : null);
+      ownerMissing.length ? `ستونهای موجودنشده: ${ownerMissing.join('، ')}. فایل قدیمی migration را دوباره کامل اجرا نکنید؛ ابتدا از دیتابیس پشتیبان بگیرید و ساختار را بررسی کنید.` : null);
     check('ستون ژانر', await columnExists('contents', 'genres'), null);
     // A GitHub update copies SQL files but does not run them. Check the features
     // separately so an owner can identify a partially applied upgrade.
     const viewReceipts = await tableExists('content_view_receipts');
+    const playReceipts = await tableExists('content_play_receipts');
     const adDeletedAt = await columnExists('ads', 'deleted_at');
     const adBid = await columnExists('ads', 'bid_multiplier');
     const telegramMode = await columnExists('ads', 'telegram_click_mode');
@@ -1884,27 +2300,40 @@ app.get('/api/admin/diagnostics', requireAdmin, asyncRoute(async (_req, res) => 
       return row && Number(row.scaleValue) >= 5 && Number(row.precisionValue) - Number(row.scaleValue) >= 15;
     });
     report.migrations.contentViewReceipts = viewReceipts;
+    report.migrations.contentPlayReceipts = playReceipts;
     report.migrations.adSoftDelete = adDeletedAt;
     report.migrations.adPageBidding = Boolean(adBid && telegramMode && placementTypes && preciseMoney);
-    check('جدول ثبت بازدید آثار', viewReceipts, viewReceipts ? null : 'پس از پشتیبان‌گیری، migration 2026-11-content-view-receipts.sql را اجرا کنید.');
-    check('ستون حذف کمپین', adDeletedAt, adDeletedAt ? null : 'پس از پشتیبان‌گیری، migration 2026-11-soft-delete-campaigns.sql را اجرا کنید.');
-    check('ساختار تبلیغات صفحه و ربات', report.migrations.adPageBidding, report.migrations.adPageBidding ? null : 'پس از پشتیبان‌گیری و بررسی پیش‌نیازها، migration 2026-11-page-ads-bidding.sql را اجرا کنید.');
+    check('جدول ثبت بازدید آثار', viewReceipts, viewReceipts ? null : 'پس از پشتیبانگیری، migration 2026-11-content-view-receipts.sql را اجرا کنید.');
+    check('ثبت شروع پخش برای آمار تبلیغ‌دهنده', playReceipts, playReceipts ? null : 'پس از پشتیبانگیری، migration 2026-12-advertiser-site-analytics.sql را اجرا کنید.');
+    check('ستون حذف کمپین', adDeletedAt, adDeletedAt ? null : 'پس از پشتیبانگیری، migration 2026-11-soft-delete-campaigns.sql را اجرا کنید.');
+    check('ساختار تبلیغات صفحه و ربات', report.migrations.adPageBidding, report.migrations.adPageBidding ? null : 'پس از پشتیبانگیری و بررسی پیشنیازها، migration 2026-11-page-ads-bidding.sql را اجرا کنید.');
     const multiplePlacements = await tableExists('ad_campaign_placements') && await columnExists('ads', 'landing_mode') && await columnExists('ad_events', 'placement');
     report.migrations.adMultiplePlacements = multiplePlacements;
-    check('جایگاه‌های چندگانه و صفحهٔ واسط اختیاری', multiplePlacements, multiplePlacements ? null : 'پس از پشتیبان‌گیری و اجرای migrationهای قبلی، فایل 2026-11-ad-multiple-placements.sql را اجرا کنید.');
+    check('جایگاههای چندگانه و صفحهٔ واسط اختیاری', multiplePlacements, multiplePlacements ? null : 'پس از پشتیبانگیری و اجرای migrationهای قبلی، فایل 2026-11-ad-multiple-placements.sql را اجرا کنید.');
     const downloadVideoEnums = ['ads','ad_placement_prices'].every((table) => adColumns.some((column) => column.tableName === table && column.columnName === 'placement' && String(column.columnType).includes("'video_download'")));
     const downloadVideoRow = downloadVideoEnums && (await query("SELECT COUNT(*) AS found FROM ad_placement_prices WHERE placement='video_download'"))[0]?.found > 0;
     report.migrations.pauseBannerDownloadVideo = Boolean(downloadVideoEnums && downloadVideoRow);
-    check('بنر توقف و ویدیوی قبل از دانلود', report.migrations.pauseBannerDownloadVideo, report.migrations.pauseBannerDownloadVideo ? null : 'پس از پشتیبان‌گیری و اجرای migrationهای قبلی، فایل 2026-11-pause-banner-download-video.sql را اجرا کنید.');
+    check('بنر توقف و ویدیوی قبل از دانلود', report.migrations.pauseBannerDownloadVideo, report.migrations.pauseBannerDownloadVideo ? null : 'پس از پشتیبانگیری و اجرای migrationهای قبلی، فایل 2026-11-pause-banner-download-video.sql را اجرا کنید.');
     report.migrations.permanentDeletion = await tableExists('ad_financial_archive') && await tableExists('ad_financial_placement_rates') && await columnExists('wallet_transactions', 'campaign_public_id') && await columnExists('admin_events', 'content_asset_id') && await columnExists('admin_events', 'ad_public_id');
     check('حذف قطعی و حفظ اطلاعات مالی', report.migrations.permanentDeletion, report.migrations.permanentDeletion ? null : 'پس از بکاپ و migrationهای قبلی، فایل 2026-11-permanent-deletion-finance.sql را اجرا کنید.');
+    // The audio columns are read by the content listing's media-count subquery;
+    // without them every listing request fails with ER_BAD_FIELD_ERROR.
+    const audioColumns = ['audio_link_primary', 'audio_link_fallback_1', 'audio_link_fallback_2', 'audio_link_fallback_3', 'audio_primary_message_id', 'audio_fallback_1_message_id', 'audio_fallback_2_message_id', 'audio_fallback_3_message_id'];
+    const audioRows = await query(`SELECT column_name AS columnName FROM information_schema.columns
+      WHERE table_schema = DATABASE() AND table_name = 'media_links'
+        AND column_name IN (${audioColumns.map((_, index) => `:audio${index}`).join(', ')})`,
+      Object.fromEntries(audioColumns.map((column, index) => [`audio${index}`, column])));
+    const audioPresent = new Set(audioRows.map((row) => row.columnName));
+    const audioMissing = audioColumns.filter((column) => !audioPresent.has(column));
+    report.migrations.telegramAudio = audioMissing.length === 0;
+    check('ستونهای صدا در media_links', report.migrations.telegramAudio, audioMissing.length ? `ستونهای موجودنشده: ${audioMissing.join('، ')}. migration 2026-11-telegram-audio-tracks.sql را اجرا کنید؛ تا آن زمان فهرست آثار همچنان باز میشود ولی تعداد لینکها ناقص است.` : null);
 
   } catch (error) {
     check('بررسی ساختار دیتابیس', false, error.message);
   }
   const overview = await store.overview().catch((error) => ({ error }));
   check('داشبورد', !overview.error, overview.error ? overview.error.message : (overview.warnings?.length
-    ? `بخش‌های ناموفق: ${overview.warnings.map((item) => item.block).join('، ')}`
+    ? `بخشهای ناموفق: ${overview.warnings.map((item) => item.block).join('، ')}`
     : null));
   res.json(report);
 }));
@@ -2065,7 +2494,7 @@ app.get('/api/admin/users/:userId/phone', requireAdmin, asyncRoute(async (req, r
   }
   const rows = await query('SELECT encrypted_phone FROM users WHERE id = :userId LIMIT 1', { userId: req.params.userId });
   const phone = rows[0] ? safeDecryptPhone(rows[0].encrypted_phone) : null;
-  assert(phone, 404, 'PHONE_UNAVAILABLE', 'شماره‌ای برای این کاربر ثبت نشده است.');
+  assert(phone, 404, 'PHONE_UNAVAILABLE', 'شمارهای برای این کاربر ثبت نشده است.');
   await query(
     "INSERT INTO admin_events (kind, title, detail) VALUES ('user', :title, :detail)",
     { title: 'شماره کاربر نمایش داده شد', detail: `شناسه ${req.params.userId}` },
@@ -2211,6 +2640,92 @@ app.patch('/api/admin/site-settings', requireAdmin, requireAdminCsrf, asyncRoute
   res.json({ settings: await siteSettings.write(req.body?.settings || {}) });
 }));
 
+/* ------------------------------------------------- published app builds (owner) */
+// Owner-managed manifest behind /api/app/release. The form either attaches an
+// uploaded file (multipart, field `build`) or supplies an HTTPS URL.
+const appBuildDirectory = path.join(uploadDirectory, 'apps');
+const appBuildTypes = new Map([
+  ['application/vnd.android.package-archive', '.apk'],
+  ['application/octet-stream', '.apk'],
+  ['application/x-msdownload', '.exe'],
+  ['application/x-msi', '.msi'],
+  ['application/zip', '.zip'],
+  ['application/x-msdownload; charset=binary', '.exe'],
+]);
+const appBuildUpload = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => {
+      fs.mkdirSync(appBuildDirectory, { recursive: true, mode: 0o750 });
+      callback(null, appBuildDirectory);
+    },
+    filename: (_req, file, callback) => {
+      const original = appReleases.safeUploadName(file.originalname);
+      callback(null, `${Date.now()}-${original}`);
+    },
+  }),
+  limits: { fileSize: Math.max(1, Math.min(600, Number(process.env.MAX_APP_UPLOAD_MB || 220))) * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => {
+    const name = String(file.originalname || '').toLowerCase();
+    if (!/\.(apk|aab|exe|msi|zip)$/.test(name)) {
+      return callback(new AppError(422, 'INVALID_BUILD_TYPE', 'فقط فایل APK، AAB، EXE، MSI یا ZIP پذیرفته میشود.'));
+    }
+    callback(null, true);
+  },
+});
+
+app.get('/api/admin/app-releases', requireAdmin, asyncRoute(async (_req, res) => {
+  const settings = await siteSettings.read();
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    ...appReleases.readManifest(settings),
+    built: appReleases.packageVersion(),
+    abiLabels: appReleases.ABI_LABELS,
+  });
+}));
+
+app.post('/api/admin/app-releases/:platform', requireAdmin, requireAdminCsrf, appBuildUpload.single('build'), asyncRoute(async (req, res) => {
+  const platform = req.params.platform === 'windows' ? 'windows' : req.params.platform === 'android' ? 'android' : null;
+  assert(platform, 422, 'INVALID_PLATFORM', 'سکو باید android یا windows باشد.');
+  const body = req.body || {};
+  let url = String(body.url || '').trim();
+  let sizeBytes = Number(body.sizeBytes) || null;
+  let sha256 = null;
+  if (req.file) {
+    const name = path.basename(req.file.filename);
+    url = `/uploads/apps/${name}`;
+    sizeBytes = req.file.size;
+    sha256 = crypto.createHash('sha256').update(await fsp.readFile(req.file.path)).digest('hex');
+  }
+  assert(/^https?:\/\//i.test(url) || /^\/uploads\/apps\/[A-Za-z0-9._-]+$/.test(url), 422, 'INVALID_BUILD_URL', 'فایل یا نشانی معتبر لازم است.');
+  const build = appReleases.normalizeBuild({
+    versionCode: body.versionCode,
+    versionName: body.versionName,
+    notes: body.notes,
+    url,
+    sizeBytes,
+    sha256,
+    splitAbi: platform === 'android' ? (body.splitAbi || 'arm64-v8a') : null,
+    mandatory: String(body.mandatory || '') === '1' || body.mandatory === true,
+    publishedAt: new Date().toISOString(),
+  }, { platform });
+  assert(build, 422, 'INVALID_BUILD', 'شماره نسخه، نام نسخه و فایل/نشانی لازم است.');
+  const settings = await siteSettings.read();
+  const manifest = appReleases.readManifest(settings);
+  manifest[platform] = build;
+  await siteSettings.writeInternal({ [platform === 'android' ? appReleases.SETTING : appReleases.SETTING_WINDOWS]: JSON.stringify(manifest[platform]) });
+  await query(
+    "INSERT INTO admin_events (kind, title, detail) VALUES ('system', 'نسخهٔ اپلیکیشن منتشر شد', :detail)",
+    { detail: `${platform} ${build.versionName} (${build.versionCode})` },
+  ).catch(() => {});
+  res.status(201).json({ build, ...appReleases.readManifest(await siteSettings.read()), built: appReleases.packageVersion() });
+}));
+
+app.delete('/api/admin/app-releases/:platform', requireAdmin, requireAdminCsrf, asyncRoute(async (req, res) => {
+  const platform = req.params.platform === 'windows' ? 'windows' : 'android';
+  await siteSettings.writeInternal({ [platform === 'android' ? appReleases.SETTING : appReleases.SETTING_WINDOWS]: '' });
+  res.json({ ok: true, ...appReleases.readManifest(await siteSettings.read()), built: appReleases.packageVersion() });
+}));
+
 app.get('/api/admin/coupons', requireAdmin, asyncRoute(async (_req, res) => {
   res.json({ items: await couponService.listCoupons() });
 }));
@@ -2327,7 +2842,7 @@ app.post('/api/admin/ads/campaigns', requireAdmin, requireAdminCsrf, upload.sing
   if (req.file) {
     const placementType = adSettingsLib.placementMeta(parsePlacements(payload)[0]).asset;
     const matches = (placementType === 'video' && req.file.mimetype.startsWith('video/')) || (placementType === 'image' && req.file.mimetype.startsWith('image/'));
-    if (!matches) throw new AppError(422, 'CREATIVE_TYPE_MISMATCH', 'فایل با نوع جایگاه انتخاب‌شده سازگار نیست.');
+    if (!matches) throw new AppError(422, 'CREATIVE_TYPE_MISMATCH', 'فایل با نوع جایگاه انتخابشده سازگار نیست.');
   }
   if (req.file) payload.creativeUrl = `${appUrl}/uploads/${encodeURIComponent(req.file.filename)}`;
   const created = adStoreKind() === 'demo'
@@ -2451,7 +2966,7 @@ app.use((error, req, res, next) => {
     console.error(`[${req.requestId}] Advertiser schema error`, error);
     normalized = new AppError(503, 'AD_SCHEMA_UNAVAILABLE', 'ساختار پایگاه دادهٔ تبلیغات کامل نیست؛ با پشتیبانی سایت تماس بگیرید.');
   } else if (error?.code === 'ER_DUP_ENTRY') {
-    normalized = new AppError(409, 'DUPLICATE_RECORD', 'این رکورد پیش‌تر ثبت شده است.');
+    normalized = new AppError(409, 'DUPLICATE_RECORD', 'این رکورد پیشتر ثبت شده است.');
   }
   const status = normalized instanceof AppError ? normalized.status : 500;
   if (status >= 500) console.error(`[${req.requestId}] Unhandled request error`, error);

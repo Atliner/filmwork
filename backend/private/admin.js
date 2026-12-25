@@ -27,6 +27,8 @@
     .replace(/"/g, '&quot;').replace(/'/g, '&#039;');
   const fa = (value) => String(value ?? '').replace(/[0-9]/g, (digit) => '۰۱۲۳۴۵۶۷۸۹'[Number(digit)]);
   const faNum = (value) => fa(Number(value || 0).toLocaleString('en-US'));
+  // Kept separate from esc(): attribute values also need quotes and newlines folded.
+  const attr = (value) => esc(value).replace(/\n/g, ' ');
   const compact = (value) => {
     const number = Number(value || 0);
     if (number >= 1_000_000) return `${fa((number / 1_000_000).toFixed(1))}M`;
@@ -121,14 +123,16 @@
 
   /* ------------------------------------------------------------------ api */
   async function api(path, options = {}) {
-    const headers = { ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...options.headers };
+    // Multipart bodies (large APK/EXE uploads) must not get a JSON content type.
+    const multipart = options.body instanceof FormData;
+    const headers = { ...(options.body !== undefined && !multipart ? { 'Content-Type': 'application/json' } : {}), ...options.headers };
     const method = options.method || 'GET';
     if (method !== 'GET') headers['X-CSRF-Token'] = state.csrf;
     const response = await fetch(path, {
       method,
       credentials: 'same-origin',
       headers,
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      body: options.body !== undefined ? (multipart ? options.body : JSON.stringify(options.body)) : undefined,
     });
     if (response.status === 401 || response.status === 404) {
       const data = await response.json().catch(() => ({}));
@@ -139,7 +143,15 @@
     }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
-      const base = data?.error?.message || `درخواست ناموفق بود (${response.status})`;
+      // A platform-level 502/504 (Passenger, LiteSpeed, CloudLinux) is served as
+      // HTML, so there is no `error` object to read. Explaining the likely cause
+      // is far more useful than a bare "درخواست ناموفق بود (502)".
+      const platformMessage = [502, 504].includes(response.status)
+        ? 'پروسهٔ Node پاسخ را کامل برنگرداند (ری‌استارت، timeout یا قطع دسترسی به سرویس بیرونی). چند لحظه صبر کنید و صفحه را تازه کنید؛ اگر تکرار شد لاگ Node در cPanel را ببینید.'
+        : response.status === 503
+          ? 'سرویس Node در دسترس نیست؛ در cPanel وضعیت Node.js App و لاگ راه‌اندازی را بررسی کنید.'
+          : null;
+      const base = data?.error?.message || platformMessage || `درخواست ناموفق بود (${response.status})`;
       const code = data?.error?.code ? ` · ${data.error.code}` : '';
       const requestId = data?.error?.requestId ? ` · کد پیگیری ${data.error.requestId}` : '';
       const error = new Error(`${base}${code}${requestId}`);
@@ -211,6 +223,7 @@
     ads: renderAds,
     adsettings: renderAdSettings,
     coupons: renderCoupons,
+    releases: renderReleases,
     deploy: renderDeploy,
     guide: renderGuide,
   };
@@ -2121,7 +2134,14 @@
         <article class="panel"><div class="panel__head"><div><h2>پخش آنلاین</h2><p>گزینه‌های کنترل پلیر و محدودیت نشست</p></div></div><div class="panel__body setting-grid">
           ${check('player.enabled', 'فعال‌بودن پخش آنلاین', 'خاموش‌کردن کامل پخش آنلاین')}
           ${check('player.button_visible', 'نمایش دکمه پخش آنلاین', 'نمایش دکمه برای کاربران')}
-        </div></article><button class="button button--primary" type="submit">ذخیره تنظیمات</button>
+        </div></article>
+        <article class="panel"><div class="panel__head"><div><h2>دعوت از دوستان</h2><p>کد دعوت و پاداش؛ پاداش فقط یک‌بار برای هر دوست تازه پرداخت می‌شود</p></div></div><div class="panel__body setting-grid">
+          ${check('referral.enabled', 'فعال‌بودن برنامهٔ دعوت', 'خاموش‌کردن، بخش دعوت را از پروفایل کاربر پنهان می‌کند')}
+          ${text('referral.reward_amount', 'پاداش هر دعوت موفق (تومان، ۰ = بدون پاداش نقدی)', 'به کیف پول تبلیغات دعوت‌کننده اضافه می‌شود.', 'type="number" min="0" max="100000000"')}
+          ${text('referral.title', 'عنوان بخش دعوت در پروفایل', 'کوتاه و انگیزشی؛ حداکثر ۱۲۰ نویسه.', 'maxlength="120"')}
+        </div></article>
+        <article class="panel"><div class="panel__head"><div><h2>به‌روزرسانی اپلیکیشن‌ها</h2><p>نسخهٔ منتشرشدهٔ اندروید و ویندوز، مستقیم از داخل اپ دانلود و نصب می‌شود.</p></div></div><div class="panel__body"><a class="button button--ghost" href="#/app-releases">مدیریت نسخه‌های اپلیکیشن</a></div></article>
+        <button class="button button--primary" type="submit">ذخیره تنظیمات</button>
       </form></section>`;
   }
 
@@ -2201,25 +2221,156 @@
     }
   });
 
+  /* ------------------------------------------------------- app releases */
+  async function renderReleases(message) {
+    const root = $('#view-root');
+    root.innerHTML = '<section class="view"><div class="skeleton" style="height:260px"></div></section>';
+    const data = await api('/api/admin/app-releases');
+    const platformCard = (platform, label, hint) => {
+      const build = data[platform];
+      const abiOptions = Object.entries(data.abiLabels || {}).map(([value, text]) =>
+        `<option value="${attr(value)}" ${build?.splitAbi === value ? 'selected' : ''}>${esc(text)}</option>`).join('');
+      return `<article class="panel"><div class="panel__head"><div><h2>${esc(label)}</h2><p>${esc(hint)}</p></div>
+        ${build ? `<button class="button button--danger button--xs" type="button" data-release-delete="${platform}">حذف نسخه</button>` : ''}</div>
+        <div class="panel__body">
+          ${build ? `<div class="release-current"><div><span>نسخهٔ منتشرشده</span><b dir="ltr">${esc(build.versionName)} · ${faNum(build.versionCode)}</b></div>
+            <div><span>حجم</span><b>${build.sizeBytes ? `${faNum((build.sizeBytes / 1048576).toFixed(1))} مگابایت` : '—'}</b></div>
+            <div><span>تاریخ انتشار</span><b>${esc(String(build.publishedAt || '').replace('T', ' ').slice(0, 16))}</b></div>
+            <div><span>فایل</span><b dir="ltr" class="release-url">${esc(build.url)}</b></div></div>
+            ${build.notes ? `<p class="muted release-notes">${esc(build.notes)}</p>` : ''}` : '<p class="muted">هنوز نسخه‌ای برای این سکو منتشر نشده است. کاربران پیام «نسخهٔ جدید موجود نیست» نمی‌بینند.</p>'}
+          <form class="settings-form release-form" data-release-form="${platform}">
+            <div class="setting-grid">
+              <label class="field"><span>شمارهٔ نسخه (versionCode)</span><input class="input" name="versionCode" type="number" min="1" max="999999" required value="${build ? build.versionCode + 1 : 1}"></label>
+              <label class="field"><span>نام نسخه (versionName)</span><input class="input" name="versionName" maxlength="40" required value=""></label>
+              ${platform === 'android' ? `<label class="field"><span>معماری فایل</span><select class="input" name="splitAbi">${abiOptions}<option value="universal" ${build?.splitAbi === 'universal' ? 'selected' : ''}>همهٔ معماری‌ها (Universal)</option></select></label>` : ''}
+              <label class="field"><span>فایل نصب</span><input class="input" name="build" type="file" accept="${platform === 'android' ? '.apk,.aab,.zip' : '.exe,.msi,.zip'}"><small class="muted">حداکثر ${faNum(220)} مگابایت. می‌توانید به‌جای فایل، نشانی HTTPS بدهید.</small></label>
+              <label class="field"><span>یا نشانی HTTPS فایل</span><input class="input" name="url" dir="ltr" placeholder="https://…"></label>
+            </div>
+            <label class="field"><span>توضیح تغییرات</span><textarea class="input" name="notes" rows="3" maxlength="1200" placeholder="چه چیزی بهتر شده؟"></textarea></label>
+            <label class="setting-check"><input type="checkbox" name="mandatory"><span><b>به‌روزرسانی اجباری</b><small>تا وقتی کاربر نسخهٔ تازه را نصب نکند، اپ باز نمی‌شود.</small></span></label>
+            <button class="button button--primary" type="submit">انتشار این نسخه</button>
+          </form>
+        </div></article>`;
+    };
+    root.innerHTML = `<section class="view">
+      <div class="page-head"><div><h1>نسخه‌های اپلیکیشن</h1><p>آپدیت داخلی: اپ اندروید و ویندوز هنگام اجرا نسخهٔ تازه را می‌بینند، خودشان دانلود و نصب می‌کنند.</p></div></div>
+      ${message ? `<div class="callout callout--success">${ICONS.check || ''}<span>${esc(message)}</span></div>` : ''}
+      <div class="callout">${ICONS.info || ''}<span>فایل APK/EXE پس از انتشار در مسیر <code dir="ltr">/uploads/apps/</code> می‌نشیند و از <code dir="ltr">/api/app/release</code> به اپ‌ها داده می‌شود. نسخهٔ درون‌ساخت فعلی: <b dir="ltr">${esc(data.built?.versionName || '—')}${data.built?.versionCode ? ` · ${faNum(data.built.versionCode)}` : ''}</b></span></div>
+      <div class="release-grid">
+        ${platformCard('android', 'اندروید', 'هر معماری فایل جدا دارد؛ اپ فقط نسخهٔ معماری خودش را دانلود می‌کند.')}
+        ${platformCard('windows', 'ویندوز', 'نصب‌کنندهٔ NSIS؛ اپ نسخهٔ تازه را دانلود و اجرا می‌کند.')}
+      </div>
+    </section>`;
+  }
+
+  document.addEventListener('submit', async (event) => {
+    const form = event.target.closest('[data-release-form]');
+    if (!form) return;
+    event.preventDefault();
+    const platform = form.dataset.releaseForm;
+    const button = $('button[type="submit"]', form);
+    const file = $('[name="build"]', form)?.files?.[0] || null;
+    const body = new FormData();
+    body.append('versionCode', $('[name="versionCode"]', form).value);
+    body.append('versionName', $('[name="versionName"]', form).value);
+    body.append('notes', $('[name="notes"]', form).value);
+    body.append('url', $('[name="url"]', form).value.trim());
+    if ($('[name="splitAbi"]', form)) body.append('splitAbi', $('[name="splitAbi"]', form).value);
+    if ($('[name="mandatory"]', form)?.checked) body.append('mandatory', '1');
+    if (file) body.append('build', file);
+    button.disabled = true;
+    try {
+      // FormData needs the CSRF header but no JSON content type.
+      const result = await api(`/api/admin/app-releases/${platform}`, { method: 'POST', body });
+      toast(`نسخه ${result.build?.versionName || ''} منتشر شد.`, 'success');
+      await renderReleases(`نسخهٔ ${platform === 'android' ? 'اندروید' : 'ویندوز'} با موفقیت منتشر شد.`);
+    } catch (error) {
+      toast(error.message, 'error');
+      button.disabled = false;
+    }
+  });
+
+  document.addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-release-delete]');
+    if (!button) return;
+    const platform = button.dataset.releaseDelete;
+    if (!(await confirmDialog({ title: 'حذف نسخهٔ منتشرشده', message: 'با حذف این نسخه، اپ‌ها دیگر به‌روزرسانی دریافت نمی‌کنند. ادامه می‌دهید؟', confirmLabel: 'حذف نسخه' }))) return;
+    button.disabled = true;
+    try {
+      await api(`/api/admin/app-releases/${platform}`, { method: 'DELETE' });
+      toast('نسخه حذف شد.', 'success');
+      await renderReleases();
+    } catch (error) {
+      toast(error.message, 'error');
+      button.disabled = false;
+    }
+  });
+
   /* --------------------------------------------------------------- deploy */
-  const DEPLOY_SNIPPETS = {
-    'deploy-manual': 'cd ~/filmwork && git fetch origin && git reset --hard origin/main',
-    'deploy-css': 'cd ~/filmwork/backend && npm run build:css',
-    'deploy-restart': 'mkdir -p ~/filmwork/backend/tmp && touch ~/filmwork/backend/tmp/restart.txt',
-  };
+  // The branch matters: on a non-default branch `origin/main` pulls the wrong
+  // code, which is the most common reason a "manual update" looks like a no-op.
+  // `gitCheckout` is false on hosts where the files were uploaded by hand (zip
+  // via File Manager) or copied in by cPanel — there is no `.git`, so every git
+  // command fails with "not a git repository". Those hosts need a one-time
+  // adoption step before git can be used at all.
+  function deploySnippets(branch, gitCheckout = true) {
+    const ref = String(branch || 'main').trim() || 'main';
+    const restart = 'mkdir -p ~/filmwork/backend/tmp && touch ~/filmwork/backend/tmp/restart.txt';
+    if (!gitCheckout) {
+      return {
+        // One line, not a multi-line block: pasted as separate lines, git's
+        // credential prompt consumes the following lines as the username and
+        // password (the operator saw "Password for 'https://git%20reset%20...'"),
+        // and the fetch fails with "Password authentication is not supported".
+        'deploy-adopt': `cd ~/filmwork && git init && git remote add origin https://github.com/Atliner/filmwork.git && git fetch --depth 1 origin ${ref} && git reset --mixed FETCH_HEAD && git checkout FETCH_HEAD -- .`,
+        // A private repository must authenticate the fetch. The URL form avoids
+        // the username/password prompt entirely; the token stays on the machine.
+        'deploy-auth': `git remote set-url origin https://YOUR_TOKEN@github.com/Atliner/filmwork.git`,
+        // Same fetch without writing the token into .git/config.
+        'deploy-auth-once': `cd ~/filmwork && git -c http.extraheader="Authorization: Basic $(printf 'x:%s' YOUR_TOKEN | base64 -w0)" fetch --depth 1 origin ${ref}`,
+        'deploy-css': 'cd ~/filmwork/backend && npm run build:css',
+        'deploy-restart': restart,
+        'deploy-manual': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref}`,
+        'deploy-full': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref} && cd backend && npm run build:css && mkdir -p tmp && touch tmp/restart.txt`,
+      };
+    }
+    return {
+      'deploy-manual': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref}`,
+      'deploy-css': 'cd ~/filmwork/backend && npm run build:css',
+      'deploy-restart': restart,
+      'deploy-full': `cd ~/filmwork && git fetch origin && git reset --hard origin/${ref} && cd backend && npm run build:css && mkdir -p tmp && touch tmp/restart.txt`,
+    };
+  }
 
   async function renderDeploy() {
-    window.__guideCodes = { ...(window.__guideCodes || {}), ...DEPLOY_SNIPPETS };
     const root = $('#view-root');
     root.innerHTML = '<section class="view"><div class="skeleton" style="height:260px"></div></section>';
     const status = await api('/api/admin/deploy/status');
+    const snippets = deploySnippets(status.branch, status.gitCheckout !== false);
+    window.__guideCodes = { ...(window.__guideCodes || {}), ...snippets };
     const upstream = status.upstream;
     const lastRun = status.lastResult;
     const changedFiles = (lastRun?.files || []);
     root.innerHTML = `<section class="view">
       <div class="page-head"><div><h1>به‌روزرسانی از گیت‌هاب</h1><p>هر تغییری که در گیت‌هاب می‌دهید، از همین صفحه روی هاست اعمال می‌شود؛ لازم نیست فایل‌ها را با File Manager عوض کنید</p></div></div>
       <div class="callout callout--warn">${ICONS.warn}<span>وضعیت کد و ربات فقط مربوط به پردازشی است که به این صفحه پاسخ داده است؛ پردازش‌های مستقل قدیمی را جداگانه متوقف کنید. این ابزار فقط فایل‌ها را کپی می‌کند و migrationهای پایگاه داده را اجرا نمی‌کند. پیش از اعمال نسخه‌های نیازمند migration از دیتابیس پشتیبان بگیرید و دستورهای راهنما را اجرا کنید. <button class="button button--ghost button--xs" type="button" data-diagnostics>بررسی ساختار دیتابیس</button></span></div>
-      ${status.configured ? '' : `<div class="callout callout--warn">${ICONS.warn}<span>برای فعال شدن این صفحه، در <code>.env</code> مقدار <code>GITHUB_REPO=Atliner/filmwork</code> را بگذارید (برای ریپوی خصوصی <code>GITHUB_TOKEN</code> هم لازم است) و سرویس Node را یک‌بار ری‌استارت کنید.</span></div>`}
+      ${status.configured ? '' : `<div class="callout callout--warn">${ICONS.warn}<span><b>این صفحه هنوز فعال نیست.</b> در <code>.env</code> مقدار <code>GITHUB_REPO=Atliner/filmwork</code> بگذارید و سرویس Node را ری‌استارت کنید.<br>
+        برای مخزن خصوصی <code>GITHUB_TOKEN</code> هم لازم است؛ ساخت آن در تنظیمات <b>حساب شخصی</b> است نه مخزن:
+        <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" dir="ltr">github.com/settings/personal-access-tokens/new</a>
+        → Contents = Read-only. (Deploy keys برای این دکمه کار نمی‌کند.)</span></div>`}
+      ${status.gitCheckout === false ? `<div class="callout callout--danger">${ICONS.warn}<span><b>این پوشه مخزن گیت نیست.</b> پوشهٔ <code dir="ltr">~/filmwork</code> روی هاست <code>.git</code> ندارد (فایل‌ها با File Manager آپلود شده‌اند)، بنابراین هیچ فرمان <code>git</code> روی آن کار نمی‌کند و خطای «not a git repository» می‌دهد.<br>
+        <b>مرحلهٔ ۱ — تبدیل به مخزن</b> (فایل‌های فعلی حفظ می‌شوند). این یک خط است؛ اگر چند خط جدا بچسبانید، git از شما رمز می‌پرسد و دستور بعدی را به‌جای نام کاربری می‌خورد:
+        ${CODE(snippets['deploy-adopt'], 'deploy-adopt')}
+        <b style="display:block;margin-top:10px">مرحلهٔ ۲ — فقط برای مخزن خصوصی.</b> اگر مرحلهٔ ۱ با <code dir="ltr">Authentication failed</code> متوقف شد، توکن را در آدرس قرار دهید (به‌جای <code dir="ltr">YOUR_TOKEN</code>) و همان یک خط را دوباره بزنید:
+        ${CODE(snippets['deploy-auth'], 'deploy-auth')}
+        <b style="display:block;margin-top:10px">مرحلهٔ ۳ — هم‌تراز کردن فایل‌ها:</b>
+        ${CODE(`cd ~/filmwork && git reset --mixed FETCH_HEAD && git checkout FETCH_HEAD -- . && git checkout -B ${esc(status.branch || 'main')} FETCH_HEAD && mkdir -p backend/tmp && touch backend/tmp/restart.txt`, 'deploy-finish')}
+        <span class="muted" style="font-size:11.5px">بعد از این، دکمهٔ «اعمال روی هاست» بالای همین صفحه بدون ترمینال کار می‌کند. پیش از اجرا از <code dir="ltr">~/filmwork/backend/.env</code> و پوشهٔ <code dir="ltr">uploads</code> نسخهٔ پشتیبان بگیرید. توکن در آدرس، داخل <code dir="ltr">.git/config</code> ذخیره می‌شود؛ اگر نمی‌خواهید ذخیره شود، از <code dir="ltr">deploy-auth-once</code> در راهنما استفاده کنید.</span></span></div>` : ''}
+      ${status.configured && status.branchConfigured === false ? `<div class="callout callout--warn">${ICONS.warn}<span><b>شاخه در <code>.env</code> تنظیم نشده است،</b> بنابراین این صفحه به‌طور پیش‌فرض شاخهٔ <code dir="ltr">main</code> را اعمال می‌کند. اگر کار شما روی شاخهٔ دیگری است، این دکمه کد قدیمی را روی هاست می‌نویسد و «با موفقیت» گزارش می‌دهد، در حالی که سایت تغییری نمی‌کند.<br>در <code>.env</code> این خط را اضافه کنید و سرویس Node را ری‌استارت کنید:<br><code dir="ltr">GITHUB_BRANCH=arena/dcc32b92-filmwork</code></span></div>` : ''}
+      ${status.upstreamError ? `<div class="callout callout--danger">${ICONS.warn}<span><b>سرور همین حالا نمی‌تواند به گیت‌هاب وصل شود،</b> پس دکمه‌های پایین کار نمی‌کنند (فایلی هم نوشته نمی‌شود).<br>پیام سرور: ${esc(status.upstreamError)}<br>
+        <b>سریع‌ترین راه:</b> در cPanel → <b>Terminal</b> این یک فرمان را بزنید؛ کد، استایل و ری‌استارت را با هم انجام می‌دهد:
+        ${CODE(snippets['deploy-full'], 'deploy-full')}
+        <span class="muted" style="font-size:11.5px">اگر Terminal ندارید: در «Git Version Control» همین شاخه را Pull کنید و بعد سرویس Node را از «Setup Node.js App» ری‌استارت کنید.</span></span></div>` : ''}
       <div class="deploy-grid">
         <article class="panel"><div class="panel__head"><div><h2>وضعیت</h2><p>مخزن و شاخه‌ای که روی هاست اعمال می‌شود</p></div></div>
           <div class="panel__body deploy-meta">
@@ -2249,11 +2400,11 @@
         <summary>${ICONS.warn} به‌روزرسانی دستی (وقتی سرور به گیت‌هاب دسترسی ندارد)</summary>
         <div style="padding:10px 0 2px">
           <p style="margin:0 0 8px;font-size:12px;line-height:1.95">اگر دکمه بالا خطای دسترسی داد، در cPanel → <b>Terminal</b> (یا SSH) این سه خط را بزنید؛ فقط کد برنامه را به‌روز می‌کند و به <code>.env</code>، <code>node_modules</code> یا <code>uploads</code> دست نمی‌زند:</p>
-          ${CODE('cd ~/filmwork && git fetch origin && git reset --hard origin/main', 'deploy-manual')}
+          ${CODE(snippets['deploy-manual'], 'deploy-manual')}
           <p style="margin:8px 0;font-size:12px;line-height:1.95">اگر فقط استایل‌ها (CSS) تغییر کرده‌اند:</p>
-          ${CODE('cd ~/filmwork/backend && npm run build:css', 'deploy-css')}
+          ${CODE(snippets['deploy-css'], 'deploy-css')}
           <p style="margin:8px 0 0;font-size:12px;line-height:1.95">برای فعال شدن کد جدید، سرویس Node را از «Setup Node.js App» ری‌استارت کنید، یا در SSH:</p>
-          ${CODE('mkdir -p ~/filmwork/backend/tmp && touch ~/filmwork/backend/tmp/restart.txt', 'deploy-restart')}
+          ${CODE(snippets['deploy-restart'], 'deploy-restart')}
         </div>
       </details>
       <div class="callout">${ICONS.info}<span>پس از اعمال، درخواست ری‌استارت Passenger ثبت می‌شود. تطابق کد این پردازش و عملکرد ربات‌ها را بررسی کنید؛ پردازش‌های مستقل و مدیرهای سرویس دیگر جداگانه ری‌استارت می‌شوند.</span></div>
@@ -2273,10 +2424,17 @@
           <span class="muted" dir="ltr">${esc(result.sha.slice(0, 7))}</span>
           ${files.length ? `<div class="deploy-files">${files.slice(0, 80).map((file) => `<span class="deploy-file deploy-file--${file.status}"><i dir="ltr">${esc(file.path)}</i><b>${file.status === 'added' ? 'جدید' : 'به‌روز'}</b></span>`).join('')}</div>` : '<p class="muted" style="font-size:12px">همه فایل‌ها از قبل به‌روز بودند.</p>'}
           ${result.cssNeedsBuild ? '<p class="muted" style="font-size:12px">استایل‌ها تغییر کرده‌اند: روی هاست <code>cd backend &amp;&amp; npm run build:css</code> را اجرا کنید (یا <code>frontend/styles.css</code> را هم از گیت‌هاب بگیرید).</p>' : ''}
-          ${result.restartRequested && !dryRun ? '<p class="muted" style="font-size:12px">درخواست راه‌اندازی مجدد Passenger ثبت شد. پس از چند لحظه صفحه را تازه و وضعیت ربات‌ها را بررسی کنید؛ پردازش‌های جداگانه باید مستقل متوقف شوند.</p>' : ''}
+          ${result.npmInstallNeeded && !dryRun ? `<div class="callout callout--warn" style="margin-top:10px">${ICONS.warn}<span>وابستگی‌های Node تغییر کرده‌اند. پیش از ری‌استارت، روی هاست <code>cd ~/filmwork/backend &amp;&amp; npm ci --omit=dev</code> را اجرا کنید، وگرنه سرویس با خطای «ماژول پیدا نشد» بالا نمی‌آید.</span></div>` : ''}
+          ${result.restartRequested && !dryRun ? '<p class="muted" style="font-size:12px">فایل‌ها نوشته شدند. ری‌استارت Passenger بعد از کامل‌شدن همین پاسخ ثبت می‌شود تا صفحه با خطای ۵۰۲ قطع نشود؛ چند ثانیه صبر کنید و صفحه را تازه کنید. پردازش‌های مستقل و ربات‌ها را جداگانه بررسی کنید.</p>' : ''}
+          ${!result.restartRequested && !dryRun && files.length ? '<p class="muted" style="font-size:12px">یک ری‌استارت دیگر از قبل در صف بود؛ همان کافی است.</p>' : ''}
         </div>`;
       } catch (error) {
-        box.innerHTML = `<p style="color:#fca5a5;font-size:12px;margin-top:12px">${esc(error.message)}</p>`;
+        const offline = ['GITHUB_UNREACHABLE', 'GITHUB_TIMEOUT', 'GITHUB_TLS', 'GITHUB_UNAVAILABLE', 'GITHUB_BRANCH_NOT_FOUND', 'GITHUB_NOT_AUTHORIZED'].includes(error.code)
+          || [502, 503, 504].includes(error.status);
+        // A blocked/TLS-broken GitHub is not a dead end: the same code is one
+        // terminal command away, so hand the operator that command.
+        box.innerHTML = `<div class="callout callout--danger" style="margin-top:12px">${ICONS.warn}<span>${esc(error.message)}</span></div>
+          ${offline ? `<p class="muted" style="font-size:12px;margin:10px 0 6px;line-height:1.9">روی هاست این یک فرمان را بزنید (کد، استایل و ری‌استارت با هم):</p>${CODE(snippets['deploy-full'], 'deploy-full')}` : ''}`;
       }
     };
     $('[data-deploy-preview]', root)?.addEventListener('click', () => run(true));

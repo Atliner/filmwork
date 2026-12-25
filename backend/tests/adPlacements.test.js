@@ -24,7 +24,12 @@ test('each visual placement exposes dimensions and legacy sizes are not shown as
   const {PLACEMENTS,placementLabel} = require('../services/adSettings');
   for (const meta of PLACEMENTS) {
     if (meta.asset === 'video') assert.deepEqual(meta.dimensions,{width:1920,height:1080});
-    if (meta.asset === 'image') assert.deepEqual(meta.dimensions,{width:1200,height:200});
+    if (meta.asset === 'image' && ['banner_pause','banner_download'].includes(meta.placement)) {
+      assert.deepEqual(meta.dimensions,{width:1920,height:1080});
+      assert.deepEqual(meta.responsiveDimensions,{mobile:{width:1080,height:1920},desktop:{width:1920,height:1080}});
+    } else if (meta.asset === 'image') assert.deepEqual(meta.dimensions,{width:1200,height:200});
+    if (['banner_player','banner_home','banner_detail','banner_search'].includes(meta.placement))
+      assert.deepEqual(meta.responsiveDimensions,{mobile:{width:1080,height:540},desktop:{width:1200,height:200}});
     if (['text','link'].includes(meta.asset)) assert.equal(meta.dimensions,undefined);
   }
   assert.equal(placementLabel('banner_pause','بنر توقف (۳۰۰×۲۵۰)'),'بنر توقف');

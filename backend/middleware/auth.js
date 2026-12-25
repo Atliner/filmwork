@@ -3,6 +3,7 @@
 const { query } = require('../config/db');
 const { AppError } = require('../lib/errors');
 const { verifyToken } = require('../lib/security');
+const sessions = require('../services/sessions');
 
 function bearerToken(req) {
   const header = req.get('authorization') || '';
@@ -14,6 +15,10 @@ async function hydrateUser(payload) {
   if (payload.kind !== 'user' || !/^\d+$/.test(String(payload.sub))) {
     throw new AppError(401, 'INVALID_SESSION', 'نشست کاربری نامعتبر است.');
   }
+  const sessionId = typeof payload.sid === 'string' ? payload.sid : null;
+  if (sessionId && !(await sessions.isSessionActive(sessionId))) {
+    throw new AppError(401, 'SESSION_REVOKED', 'این نشست از حساب شما خارج شده است.');
+  }
   const rows = await query(
     `SELECT id, tg_user_id, tg_chat_id, account_name, tg_username, role, status, created_at
        FROM users WHERE id = :id LIMIT 1`,
@@ -22,6 +27,10 @@ async function hydrateUser(payload) {
   const user = rows[0];
   if (!user || user.status !== 'active') {
     throw new AppError(403, 'ACCOUNT_UNAVAILABLE', 'حساب کاربری در دسترس نیست.');
+  }
+  if (sessionId) {
+    user.sessionId = sessionId;
+    sessions.touchSession(sessionId).catch(() => {});
   }
   return user;
 }

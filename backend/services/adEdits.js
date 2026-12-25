@@ -16,7 +16,7 @@ async function submit(publicId, userId, existing, input) {
     budget:input.budget, startsAt:input.startsAt.toISOString(), endsAt:input.endsAt.toISOString(),
     skipAfter:input.skipAfter, targetUrl:input.targetUrl, clickMode:input.clickMode, landingMode:input.landingMode,
     buttons:input.buttons, telegramPostText:input.telegramPostText, creativeUrl:input.creativeUrl,
-    assetType:input.assetType, creativeLocalPath:input.creativeLocalPath, bid:input.bid,
+    assetType:input.assetType, creativeLocalPath:input.creativeLocalPath, bid:input.bid, targeting:input.targeting,
   };
   await withTransaction(async connection => {
     const [rows] = await connection.execute('SELECT * FROM ads WHERE public_id=:id AND advertiser_id=:userId AND owner_campaign=FALSE AND deleted_at IS NULL FOR UPDATE',{id:publicId,userId});
@@ -89,10 +89,10 @@ async function review(publicId, revisionId, decision, note) {
     for (const placement of placements) await connection.execute(`INSERT INTO ad_campaign_placements (ad_id,placement,unit_price,bid_multiplier) VALUES (:id,:placement,ROUND(:price * :bid,2),:bid)`,{id:ad.id,placement,price:rates.get(placement),bid});
     await connection.execute(`UPDATE ads SET campaign_name=:name,headline=:headline,body=:body,placement=:placement,asset_type=:asset,
       creative_url=:creative,creative_local_path=:localPath,target_url=:target,telegram_click_mode=:clickMode,landing_mode=:landingMode,
-      telegram_post_text=:post,telegram_buttons=:buttons,budget=:budget,unit_price=ROUND(:price * :bid,2),bid_multiplier=:bid,
+      telegram_post_text=:post,telegram_buttons=:buttons,targeting=:targeting,budget=:budget,unit_price=ROUND(:price * :bid,2),bid_multiplier=:bid,
       skip_after_seconds=:skipAfter,duration_seconds=:duration,starts_at=:starts,ends_at=:ends,status='paused',creative_revision=creative_revision+1,review_note=:note,reviewed_at=UTC_TIMESTAMP(3) WHERE id=:id`,{
       id:ad.id,name:p.campaignName,headline:p.headline,body:p.body,placement:placements[0],asset:p.assetType,creative:p.creativeUrl,localPath:p.creativeLocalPath,
-      target:p.targetUrl,clickMode:p.clickMode,landingMode:p.landingMode,post:p.telegramPostText,buttons:JSON.stringify(p.buttons),budget:p.budget,
+      target:p.targetUrl,clickMode:p.clickMode,landingMode:p.landingMode,post:p.telegramPostText,buttons:JSON.stringify(p.buttons),targeting:p.targeting,budget:p.budget,
       price:rates.get(placements[0]),bid,skipAfter:p.skipAfter,duration:placementMeta(placements[0]).group === 'banner' ? policy.defaultBannerDuration : policy.defaultVideoDuration,
       starts:new Date(p.startsAt),ends:new Date(p.endsAt),note:note || 'ویرایش تأیید شد؛ کمپین متوقف است.'});
     await connection.execute('DELETE FROM ad_campaign_edits WHERE ad_id=:id',{id:ad.id});

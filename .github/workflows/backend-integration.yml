@@ -83,6 +83,19 @@ jobs:
           mysql -h 127.0.0.1 -u root filmwork_test -e "ALTER TABLE ads DROP COLUMN creative_revision"
           mysql -h 127.0.0.1 -u root filmwork_test < database/migrations/2026-11-ad-campaign-edits.sql
           mysql -h 127.0.0.1 -u root filmwork_test < database/migrations/2026-11-ad-campaign-edits.sql
+      - name: Verify profile, referral and session migration is repeatable
+        run: |
+          for i in 1 2; do
+            mysql -h 127.0.0.1 -u root filmwork_test < database/migrations/2026-12-profile-referrals-sessions.sql
+          done
+          test "$(mysql -N -B -h 127.0.0.1 -u root filmwork_test -e "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='filmwork_test' AND table_name='users' AND column_name IN ('tg_photo_url','tg_photo_hash','tg_photo_synced_at','referral_code','referred_by','referral_rewarded_at')")" = 6
+          test "$(mysql -N -B -h 127.0.0.1 -u root filmwork_test -e "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='filmwork_test' AND table_name IN ('user_sessions','referral_rewards')")" = 2
+          test "$(mysql -N -B -h 127.0.0.1 -u root filmwork_test -e "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema='filmwork_test' AND table_name='users' AND index_name='uq_users_referral_code' AND non_unique=0")" = 1
+          test "$(mysql -N -B -h 127.0.0.1 -u root filmwork_test -e "SELECT COUNT(*) FROM information_schema.table_constraints WHERE constraint_schema='filmwork_test' AND table_name='users' AND constraint_name='fk_users_referred_by'")" = 1
+          # An invitee can be rewarded exactly once, whatever the application does.
+          mysql -h 127.0.0.1 -u root filmwork_test -e "INSERT INTO users (tg_user_id,tg_chat_id,account_name,encrypted_phone) VALUES (900010,900010,'ref-a','x'),(900011,900011,'ref-b','x'); SET @a=(SELECT id FROM users WHERE tg_user_id=900010); SET @b=(SELECT id FROM users WHERE tg_user_id=900011); INSERT INTO referral_rewards (referrer_id,invitee_id,reward_days) VALUES (@a,@b,0);"
+          if mysql -h 127.0.0.1 -u root filmwork_test -e "INSERT INTO referral_rewards (referrer_id,invitee_id,reward_days) SELECT referrer_id,invitee_id,0 FROM referral_rewards WHERE invitee_id=(SELECT id FROM users WHERE tg_user_id=900011);" 2>/dev/null; then echo "duplicate invitee reward was accepted" >&2; exit 1; fi
+          mysql -h 127.0.0.1 -u root filmwork_test -e "DELETE FROM users WHERE tg_user_id IN (900010,900011)"
       - name: Verify Telegram deletion migration is repeatable
         run: |
           mysql -h 127.0.0.1 -u root filmwork_test < database/migrations/2026-11-telegram-deletion-queue.sql
@@ -117,6 +130,18 @@ jobs:
           test "$(mysql -N -B -h 127.0.0.1 -u root filmwork_test -e "SELECT COUNT(*) FROM content_version_links WHERE telegram_url='https://t.me/c/789/7' AND public_id IS NOT NULL")" = 1
           test "$(mysql -N -B -h 127.0.0.1 -u root filmwork_test -e "SELECT COUNT(*) FROM download_history d JOIN media_links m ON m.id=d.media_link_id WHERE m.public_id='00000000-0000-4000-8000-000000000011'")" = 1
           mysql -h 127.0.0.1 -u root filmwork_test -e "DELETE FROM contents WHERE asset_uuid='00000000-0000-4000-8000-000000000010'; DELETE FROM users WHERE tg_user_id=900002"
+      - name: Exercise account features against MySQL
+        shell: bash
+        run: |
+          set +e
+          node --test backend/tests/mysqlAccount.integration.js > /tmp/mysql-account-output 2>&1
+          result=$?
+          cat /tmp/mysql-account-output
+          if [ "$result" -ne 0 ]; then
+            message=$(python3 -c 'import re; s=open("/tmp/mysql-account-output").read(); failures=re.findall(r"not ok [^\n]+(?:\n(?!# Subtest:|ok [0-9]+|not ok [0-9]+).*){0,30}",s); s=chr(10).join(failures) or s[-3000:]; print(s[:3500].replace("%","%25").replace(chr(13),"%0D").replace(chr(10),"%0A"))')
+            echo "::error::$message"
+            exit "$result"
+          fi
       - name: Exercise transactions and delivery against MySQL
         shell: bash
         run: |

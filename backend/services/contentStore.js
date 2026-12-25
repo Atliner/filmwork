@@ -7,6 +7,13 @@ const { composeOverview } = require('./adminOverview');
 const mediaAdmin = require('./mediaAdmin');
 const { BOT_URLS, MANUAL_URLS, countInventory, countUrlsSQL } = require('../lib/mediaCounts');
 
+// `.media_links.audio_link_primary` → `audio_link_primary`, but only for the
+// fields this query actually selected.
+function missingColumns(error, columns, alias) {
+  const text = String(error?.sqlMessage || error?.message || '');
+  return columns.filter((column) => text.includes(`${alias}.${column}`) || text.includes(`'${column}'`));
+}
+
 function jsonColumn(value) {
   if (value === null || value === undefined) return null;
   if (typeof value !== 'string') return value;
@@ -32,13 +39,17 @@ function escapeLike(value) {
   return String(value || '').replace(/[!%_]/g, '!$&');
 }
 
-const CONTENT_COLUMNS = `
-  c.id, c.asset_uuid, c.content_type, c.title, c.original_title, c.slug, c.description,
-  c.imdb_score, c.release_year, c.last_air_year, c.series_running, c.current_season,
-  c.broadcast_note, c.episode_count, c.season_count, c.genres, c.directors, c.cast_members,
-  c.country, c.network, c.age_rating, c.runtime_minutes, c.has_dub, c.has_sub,
-  c.poster_url, c.poster_gallery, c.backdrop_url, c.trailer_url, c.stream_url,
-  c.status, c.featured_hero, c.view_count, c.created_at, c.updated_at`;
+// Kept as a list (not one interpolated string) so a column a migration has not
+// created yet can be dropped from the SELECT instead of failing the request.
+const CONTENT_COLUMN_LIST = [
+  'c.id', 'c.asset_uuid', 'c.content_type', 'c.title', 'c.original_title', 'c.slug', 'c.description',
+  'c.imdb_score', 'c.release_year', 'c.last_air_year', 'c.series_running', 'c.current_season',
+  'c.broadcast_note', 'c.episode_count', 'c.season_count', 'c.genres', 'c.directors', 'c.cast_members',
+  'c.country', 'c.network', 'c.age_rating', 'c.runtime_minutes', 'c.has_dub', 'c.has_sub',
+  'c.poster_url', 'c.poster_gallery', 'c.backdrop_url', 'c.trailer_url', 'c.stream_url',
+  'c.status', 'c.featured_hero', 'c.view_count', 'c.created_at', 'c.updated_at',
+];
+const CONTENT_COLUMNS = CONTENT_COLUMN_LIST.join(', ');
 
 function listRow(row) {
   return {
@@ -264,13 +275,32 @@ const store = {
       : filters.sort === 'title'
         ? 'c.title ASC'
         : 'c.created_at DESC';
-    const rows = await query(
-      `SELECT ${CONTENT_COLUMNS},
-              (SELECT COALESCE(SUM(${countUrlsSQL('ml', BOT_URLS)}),0) FROM media_links ml WHERE ml.content_id = c.id) +
+    // A database that has not received every migration must not take the whole
+    // panel down. Ask for the full inventory first; if the server reports an
+    // unknown column, drop exactly those columns and retry. Reading a listing is
+    // worth more than an accurate count of a feature the schema does not have.
+    const baseSelect = (contentColumns, botUrls) => `SELECT ${contentColumns.join(', ')},
+              (SELECT COALESCE(SUM(${botUrls.length ? countUrlsSQL('ml', botUrls) : '0'}),0) FROM media_links ml WHERE ml.content_id = c.id) +
               (SELECT COALESCE(SUM(${countUrlsSQL('vcl', MANUAL_URLS)}),0) FROM content_version_links vcl JOIN content_versions cv ON cv.id = vcl.version_id WHERE cv.content_id = c.id AND vcl.media_link_id IS NULL) AS media_count
-       FROM contents c WHERE ${clause} ORDER BY ${order} LIMIT ${limit} OFFSET ${(page - 1) * limit}`,
-      params,
-    );
+       FROM contents c WHERE ${clause} ORDER BY ${order} LIMIT ${limit} OFFSET ${(page - 1) * limit}`;
+    let contentColumns = CONTENT_COLUMN_LIST;
+    let botUrls = BOT_URLS;
+    let rows;
+    for (;;) {
+      try {
+        rows = await query(baseSelect(contentColumns, botUrls), params);
+        break;
+      } catch (error) {
+        if (error.code !== 'ER_BAD_FIELD_ERROR') throw error;
+        const missingContent = missingColumns(error, contentColumns, 'c');
+        const missingBot = missingColumns(error, botUrls, 'ml');
+        if (!missingContent.length && !missingBot.length) throw error;
+        // Bail out rather than issue a SELECT with no columns at all.
+        if (missingContent.length && contentColumns.length === missingContent.length) throw error;
+        contentColumns = contentColumns.filter((column) => !missingContent.includes(column));
+        botUrls = botUrls.filter((column) => !missingBot.includes(column));
+      }
+    }
     // Keep resolution aggregation out of a derived table: MariaDB cannot resolve
     // the outer c.id reference from inside that derived table (ER_BAD_FIELD_ERROR).
     // Fetch distinct qualities for this page separately, then attach them in JS.

@@ -321,6 +321,28 @@ test('the host self-check reports the runtime, not a crash', async () => {
   assert.ok(Array.isArray(report.data.checks));
 });
 
+test('the deploy status names the branch gap that silently ships stale code', async () => {
+  // With no GITHUB_BRANCH the endpoint falls back to main. Reporting `false`
+  // here is what lets the panel warn instead of claiming a successful update.
+  const saved = process.env.GITHUB_BRANCH;
+  const savedRepo = process.env.GITHUB_REPO;
+  try {
+    delete process.env.GITHUB_BRANCH;
+    process.env.GITHUB_REPO = 'Atliner/filmwork';
+    const implicit = await call('/api/admin/deploy/status');
+    assert.equal(implicit.status, 200);
+    assert.equal(implicit.data.branchConfigured, false);
+    assert.equal(implicit.data.branch, 'main');
+    process.env.GITHUB_BRANCH = 'arena/dcc32b92-filmwork';
+    const explicit = await call('/api/admin/deploy/status');
+    assert.equal(explicit.data.branchConfigured, true);
+    assert.equal(explicit.data.branch, 'arena/dcc32b92-filmwork');
+  } finally {
+    if (saved === undefined) delete process.env.GITHUB_BRANCH; else process.env.GITHUB_BRANCH = saved;
+    if (savedRepo === undefined) delete process.env.GITHUB_REPO; else process.env.GITHUB_REPO = savedRepo;
+  }
+});
+
 test('the deploy panel stays inert until GITHUB_REPO is configured', async () => {
   // The developer .env may already point at the repository; the contract under
   // test is the unconfigured answer, so hide it for this case.
@@ -609,4 +631,40 @@ test('admin can hide an owner campaign while anonymous deletes are denied', asyn
   assert.ok(!(await call('/api/admin/ads')).data.items.some((item) => item.id === id));
   assert.ok(!(await call('/api/admin/ads/campaigns?owner=owner')).data.items.some((item) => item.id === id));
   assert.equal((await call(`/api/admin/ads/campaigns/${id}`, {method:'DELETE'})).status, 404);
+});
+
+test('owner publishes an app build and the public update feed serves it', async () => {
+  const empty = await call('/api/admin/app-releases');
+  assert.equal(empty.status, 200);
+  assert.equal(empty.data.android, null);
+  assert.ok(empty.data.abiLabels['arm64-v8a']);
+
+  const bad = await call('/api/admin/app-releases/android', { method: 'POST', body: { versionCode: 0, versionName: '' } });
+  assert.equal(bad.status, 422);
+
+  const published = await call('/api/admin/app-releases/android', { method: 'POST', body: {
+    versionCode: 14, versionName: '1.13.0', url: 'https://example.com/vizosten-1.13.0.apk', splitAbi: 'arm64-v8a', notes: 'پخش روان‌تر',
+  } });
+  assert.equal(published.status, 201);
+  assert.equal(published.data.build.versionCode, 14);
+
+  const newer = await call('/api/app/release?platform=android&versionCode=12&abi=arm64-v8a');
+  assert.equal(newer.status, 200);
+  assert.equal(newer.data.update.versionName, '1.13.0');
+  assert.equal(newer.data.update.url, 'https://example.com/vizosten-1.13.0.apk');
+  assert.equal((await call('/api/app/release?platform=android&versionCode=14&abi=arm64-v8a')).data.update, null);
+  assert.equal((await call('/api/app/release?platform=android&versionCode=12&abi=armeabi-v7a')).data.update, null);
+  assert.equal((await call('/api/app/release?platform=windows&versionCode=1')).data.update, null);
+
+  const windows = await call('/api/admin/app-releases/windows', { method: 'POST', body: {
+    versionCode: 5, versionName: '1.5.0', url: 'https://example.com/Vizosten-Setup-1.5.0.exe',
+  } });
+  assert.equal(windows.status, 201);
+  const feed = await call('/api/app/releases');
+  assert.equal(feed.data.android.versionCode, 14);
+  assert.equal(feed.data.windows.versionCode, 5);
+
+  assert.equal((await call('/api/admin/app-releases/android', { method: 'DELETE' })).status, 200);
+  assert.equal((await call('/api/admin/app-releases')).data.android, null);
+  assert.equal((await call('/api/app/release?platform=android&versionCode=1')).data.update, null);
 });

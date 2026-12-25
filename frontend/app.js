@@ -90,15 +90,25 @@
       .replace(/'/g, '&#039;');
   }
 
-  function safeUrl(value) {
+  /**
+   * Resolves a URL to an absolute http(s)/blob address, or '' when it is unsafe.
+   * `raw` is what code should use; `safeUrl` additionally escapes it for HTML,
+   * which must never be handed to fetch/native bridges (it would break `&`).
+   */
+  function rawUrl(value) {
     if (!value) return '';
     try {
       const url = new URL(value, window.location.origin);
       if (!['http:', 'https:', 'blob:'].includes(url.protocol)) return '';
-      return escapeHtml(url.toString());
+      return url.toString();
     } catch {
       return '';
     }
+  }
+
+  function safeUrl(value) {
+    const url = rawUrl(value);
+    return url ? escapeHtml(url) : '';
   }
 
   function safeTelegramBotUrl(value) {
@@ -160,13 +170,26 @@
     if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
       headers.set('Content-Type', 'application/json');
     }
+    // Without a deadline, a request that never settles keeps the splash skeleton
+    // on screen forever: the boot sequence awaits /config, so a stalled socket on
+    // a slow shared host looks exactly like a broken site.
+    const controller = new AbortController();
+    const timeoutMs = 15000;
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response;
     try {
-      response = await fetch(`${API_ROOT}${path}`, { ...options, headers });
-    } catch {
-      const error = new Error('دسترسی به سرور ممکن نیست. اتصال اینترنت را بررسی کنید.');
-      error.code = 'NETWORK_ERROR';
-      throw error;
+      response = await fetch(`${API_ROOT}${path}`, { ...options, headers, signal: options.signal || controller.signal });
+    } catch (error) {
+      if (error?.name === 'AbortError') {
+        const timeout = new Error('سرور پاسخ نداد. اتصال را بررسی کنید و صفحه را دوباره باز کنید.');
+        timeout.code = 'NETWORK_TIMEOUT';
+        throw timeout;
+      }
+      const network = new Error('دسترسی به سرور ممکن نیست. اتصال اینترنت را بررسی کنید.');
+      network.code = 'NETWORK_ERROR';
+      throw network;
+    } finally {
+      clearTimeout(timer);
     }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -194,7 +217,43 @@
 
   function updateAccountUI() {
     const avatar = document.getElementById('header-avatar');
-    if (avatar) avatar.textContent = firstLetter(state.user?.accountName || 'م');
+    if (!avatar) return;
+    // Telegram photo when we have one, otherwise the familiar initial.
+    const photo = safeUrl(state.user?.profilePhotoUrl);
+    if (photo) {
+      avatar.innerHTML = `<img src="${escapeHtml(photo)}" alt="" loading="lazy" decoding="async">`;
+      avatar.classList.add('has-photo');
+      return;
+    }
+    avatar.classList.remove('has-photo');
+    avatar.textContent = firstLetter(state.user?.accountName || 'م');
+  }
+
+  // An invite link is `/?invite=CODE`; remember it until the visitor signs in so
+  // the login request can carry it along, then drop it from the address bar.
+  function rememberInviteCode() {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const code = params.get('invite');
+      if (code && /^[A-Za-z0-9]{4,16}$/.test(code)) {
+        localStorage.setItem('vizosten-invite', code.toUpperCase());
+      }
+    } catch (_) { /* private mode: invitations simply stay uncredited */ }
+    if (window.location.search) {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('invite')) {
+        url.searchParams.delete('invite');
+        window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+      }
+    }
+  }
+
+  function pendingInviteCode() {
+    try { return localStorage.getItem('vizosten-invite') || ''; } catch (_) { return ''; }
+  }
+
+  function clearInviteCode() {
+    try { localStorage.removeItem('vizosten-invite'); } catch (_) { /* ignore */ }
   }
 
   function navigate(path) {
@@ -373,6 +432,7 @@
       </div>
       ${heroMarkup(hero)}
       <div class="page-shell">
+        <div id="app-update-banner" class="update-banner" role="status" aria-live="polite"></div>
         <div class="page-ad-slots"><div id="ad-banner-home"></div><div id="ad-text-home"></div></div>
         ${continueItems.length && onlinePlaybackVisible() ? `<section class="content-section resume-section"><div class="section-head"><div><h2>ادامه تماشا</h2><p>از همان‌جایی که رها کردید</p></div></div><div class="resume-scroller">${continueItems.map(continueCard).join('')}</div></section>` : ''}
         ${gameCard(items)}
@@ -382,6 +442,7 @@
         </section>
         ${topRated.length ? `<section class="content-section"><div class="section-head"><div><h2>بالاترین امتیاز</h2><p>انتخاب‌ها بر اساس امتیاز IMDb</p></div></div><div class="media-scroller">${topRated.map(mediaCard).join('')}</div></section>` : ''}
       </div>`;
+    checkAppUpdate().then(paintAppUpdate);
     loadPageAd('banner_home', '#ad-banner-home', version);
     loadPageAd('text_home', '#ad-text-home', version);
   }
@@ -500,6 +561,47 @@
     return comments.map((comment) => `<article class="comment"><div class="comment-head"><div class="comment-author"><span class="mini-avatar">${escapeHtml(firstLetter(comment.accountName))}</span><span>${escapeHtml(comment.accountName)}</span></div><time>${formatDate(comment.createdAt)}</time></div><p>${escapeHtml(comment.body)}</p></article>`).join('');
   }
 
+  function mountDetailMediaBrowser(host, media, isSeries) {
+    if (!host) return;
+    state.mediaMap.clear();
+    for (const item of media) state.mediaMap.set(String(item.id), item);
+    if (!media.length) {
+      host.innerHTML = '<div class="empty-state">هنوز نسخه‌ای برای دریافت این اثر ثبت نشده است.</div>';
+      return;
+    }
+    const unique = (items, key) => [...new Set(items.map((item) => String(item[key] ?? '')).filter(Boolean))];
+    let selectedSeason = unique(media, 'season')[0] || '';
+    let selectedEpisode = unique(media.filter((item) => String(item.season ?? '') === selectedSeason), 'episode')[0] || '';
+    let selectedAudio = '';
+    let selectedQuality = '';
+    const render = () => {
+      const seasons = unique(media, 'season');
+      const seasonItems = media.filter((item) => !isSeries || String(item.season ?? '') === selectedSeason);
+      const episodes = unique(seasonItems, 'episode');
+      if (!episodes.includes(selectedEpisode)) selectedEpisode = episodes[0] || '';
+      const episodeItems = seasonItems.filter((item) => !isSeries || String(item.episode ?? '') === selectedEpisode);
+      const audios = unique(episodeItems, 'audioLabel');
+      if (!audios.includes(selectedAudio)) selectedAudio = audios[0] || '';
+      const audioItems = episodeItems.filter((item) => String(item.audioLabel || '') === selectedAudio);
+      const qualities = unique(audioItems, 'resolution');
+      if (!qualities.includes(selectedQuality)) selectedQuality = qualities[0] || '';
+      const choices = audioItems.filter((item) => !selectedQuality || String(item.resolution || '') === selectedQuality);
+      const select = (label, name, options, value) => `<label class="media-picker-field"><span>${label}</span><select class="form-select" data-detail-media-filter="${name}">${options.map((option) => { const optionValue = typeof option === 'string' ? option : option.value; const optionLabel = typeof option === 'string' ? option : option.label; return `<option value="${escapeHtml(optionValue)}" ${optionValue === value ? 'selected' : ''}>${escapeHtml(optionLabel || 'نسخهٔ عمومی')}</option>`; }).join('')}</select></label>`;
+      host.innerHTML = `<div class="media-browser-head"><div><span class="editorial-kicker">WATCH / DOWNLOAD</span><h2>انتخاب فصل، قسمت و کیفیت</h2><p>اول قسمت را انتخاب کنید، سپس دوبله یا زیرنویس و کیفیت دلخواه را بردارید.</p></div><span class="count-badge">${formatNumber(media.length)} نسخه</span></div>
+        <div class="media-picker-controls">${isSeries && seasons.length > 1 ? select('فصل', 'season', seasons.map((value) => ({ value, label: `فصل ${formatNumber(value)}` })), selectedSeason) : ''}${isSeries ? select('قسمت', 'episode', episodes.map((value) => ({ value, label: `قسمت ${formatNumber(value)}` })), selectedEpisode) : ''}${select('دوبله / زیرنویس', 'audio', audios, selectedAudio)}${select('کیفیت', 'quality', qualities, selectedQuality)}</div>
+        <div class="media-picker-options">${choices.map((item) => `<button class="download-option" type="button" data-download-media="${escapeHtml(item.id)}"><span><strong>${escapeHtml(item.quality || item.resolution || item.version || 'نسخه')}</strong><span>${escapeHtml([item.audioLabel, item.encoder, item.episodeTitle].filter(Boolean).join(' · '))}</span></span><b>${item.sizeText ? escapeHtml(item.sizeText) : formatBytes(item.fileSizeBytes)}</b></button>`).join('')}</div>`;
+      $$('[data-detail-media-filter]', host).forEach((control) => control.addEventListener('change', () => {
+        const key = control.dataset.detailMediaFilter;
+        if (key === 'season') selectedSeason = control.value;
+        if (key === 'episode') selectedEpisode = control.value;
+        if (key === 'audio') selectedAudio = control.value;
+        if (key === 'quality') selectedQuality = control.value;
+        render();
+      }));
+    };
+    render();
+  }
+
   async function renderDetail(assetId, version) {
     setActiveNav('');
     setHeaderLabel('جزئیات', true);
@@ -533,6 +635,7 @@
       </div>
     </section>
     <div class="page-shell detail-layout">
+      <section class="surface-panel detail-media-browser" id="detail-media-browser" aria-label="انتخاب قسمت و نسخه"></section>
       <div class="detail-story"><div class="page-ad-slots"><div id="ad-banner-detail"></div><div id="ad-text-detail"></div></div><section class="detail-synopsis"><span class="editorial-kicker">THE STORY / داستان</span><h2>دربارهٔ این اثر</h2><p>${content.description ? escapeHtml(content.description) : 'توضیحی برای این اثر ثبت نشده است.'}</p></section>
         ${(content.posterGallery || []).map(safeUrl).filter(Boolean).length ? `<section class="detail-posters"><div class="detail-section-heading"><div><span class="editorial-kicker">THE POSTERS</span><h2>گالری پوسترها</h2></div></div><div class="poster-gallery">${content.posterGallery.map(safeUrl).filter(Boolean).map((url, i) => `<a href="${url}" target="_blank" rel="noopener noreferrer" aria-label="نمایش پوستر ${i + 1}"><img src="${url}" loading="lazy" alt="پوستر ${i + 1}"></a>`).join('')}</div></section>` : ''}
         ${(content.directors?.length || content.cast?.length) ? `<section class="detail-credits"><div class="detail-section-heading"><div><span class="editorial-kicker">THE PEOPLE / عوامل</span><h2>جلوی دوربین و پشت صحنه</h2></div></div>${content.directors?.length ? `<div class="credit-block"><span>کارگردان</span><div>${namesMarkup(content.directors)}</div></div>` : ''}${content.cast?.length ? `<div class="credit-block"><span>بازیگران</span><div>${namesMarkup(content.cast)}</div></div>` : ''}</section>` : ''}
@@ -543,6 +646,7 @@
         <div class="comments" id="comments-list">${commentsMarkup(comments)}</div>
       </section>
     </div>`;
+    mountDetailMediaBrowser($('#detail-media-browser'), media, content.type === 'series');
     recordContentView(assetId, version);
     loadPageAd('banner_detail', '#ad-banner-detail', version);
     loadPageAd('text_detail', '#ad-text-detail', version);
@@ -652,6 +756,10 @@
       renderAndroidPlayerLaunch(content, versions, initialIndex, resumeEntry);
       return;
     }
+    // Browser playback is intentionally retired. Keep the catalogue and download
+    // flow on the website, but route actual playback through the native clients.
+    await renderAppRequiredPlayer(content, mediaData.items || [], version);
+    return;
     app.innerHTML = `<div class="page-shell player-page">
       <div class="player-shell controls-visible" id="player-shell">
         <video id="video" class="${safeStream ? '' : 'pixelated'}" playsinline preload="metadata" ${safeStream ? `src="${safeStream}"` : ''}></video>
@@ -719,6 +827,34 @@
     };
     retry.addEventListener('click', open);
     open();
+  }
+
+  async function renderAppRequiredPlayer(content, mediaItems, version) {
+    const androidDevice = /Android/i.test(navigator.userAgent);
+    const platform = androidDevice ? 'اندروید' : 'دسکتاپ';
+    let releases = { android: null, windows: null };
+    try { releases = await api('/app/releases'); } catch { /* app downloads are optional while offline */ }
+    if (version !== state.routeVersion) return;
+    const androidUrl = safeUrl(releases.android?.url);
+    const windowsUrl = safeUrl(releases.windows?.url);
+    app.innerHTML = `<div class="page-shell page-top app-player-required">
+      <section class="app-player-required__hero surface-panel">
+        <span class="app-player-required__icon" aria-hidden="true">${icons.play}</span>
+        <p class="editorial-kicker">پخش فقط در برنامه</p>
+        <h1>${escapeHtml(titleFa(content) || titleEn(content))}</h1>
+        <p>پخش در مرورگر وب غیرفعال شده است. برای تماشای این اثر از پلیر برنامهٔ ویزوستن استفاده کنید؛ انتخاب نسخه و دریافت فایل همچنان از همین صفحه در دسترس است.</p>
+        <div class="app-player-required__actions">
+          <button type="button" class="primary-button" data-open-download="${escapeHtml(content.id)}">${icons.download} انتخاب نسخه و دانلود</button>
+          <button type="button" class="secondary-button" data-route="/content/${encodeURIComponent(content.id)}">بازگشت به جزئیات اثر</button>
+        </div>
+      </section>
+      <section class="app-player-required__downloads" aria-label="دریافت برنامه">
+        ${androidUrl ? `<a class="surface-panel app-download-card" href="${androidUrl}" target="_blank" rel="noopener"><strong>برنامهٔ Android</strong><span>نسخهٔ ${escapeHtml(releases.android.versionName || '')}</span><b>دریافت برنامه ←</b></a>` : ''}
+        ${windowsUrl ? `<a class="surface-panel app-download-card" href="${windowsUrl}" target="_blank" rel="noopener"><strong>برنامهٔ Windows</strong><span>نسخهٔ ${escapeHtml(releases.windows.versionName || '')}</span><b>دریافت برنامه ←</b></a>` : ''}
+        ${!androidUrl && !windowsUrl ? `<p class="muted">نشانی دریافت برنامه هنوز در دسترس نیست. می‌توانید نسخهٔ دلخواه را از همین صفحه دانلود کنید.</p>` : ''}
+      </section>
+      <p class="app-player-required__availability">${formatNumber(mediaItems.length)} نسخهٔ دریافت برای این اثر موجود است. ${androidDevice ? 'این صفحه در مرورگر باز شده؛ برنامه را نصب کنید تا پخش در پلیر Android انجام شود.' : `در این دستگاه (${platform})، پخش وب در دسترس نیست.`}</p>
+    </div>`;
   }
 
   function formatTime(seconds) {
@@ -1153,10 +1289,19 @@
     return cleanup;
   }
 
+  function currentAdDevice() {
+    if (/VizostenAndroid|Android/i.test(navigator.userAgent)) return 'android';
+    if (/iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent) || window.matchMedia('(max-width: 767px)').matches) return 'mobile';
+    return 'desktop';
+  }
+  function adServePath(placement) {
+    return `/ads/serve?placement=${encodeURIComponent(placement)}&device=${encodeURIComponent(currentAdDevice())}`;
+  }
+
   const pageAdCleanups = [];
   async function loadPageAd(placement, selector, version) {
     try {
-      const { ad } = await api(`/ads/serve?placement=${encodeURIComponent(placement)}`);
+      const { ad } = await api(adServePath(placement));
       const host = $(selector);
       if (!ad || version !== state.routeVersion || !host) return;
       const image = !placement.startsWith('text_') && safeUrl(ad.creativeUrl);
@@ -1182,7 +1327,7 @@
     let ad;
     try {
       const result = await Promise.race([
-        api(`/ads/serve?placement=${placement}`),
+        api(adServePath(placement)),
         new Promise((resolve) => { requestTimer = setTimeout(() => resolve({ ad: null }), 4000); }),
       ]);
       ad = result.ad;
@@ -1247,7 +1392,7 @@
   async function loadPlayerAd(placement, selector, player) {
     const pauseGeneration = player.pauseAdGeneration;
     try {
-      const { ad } = await api(`/ads/serve?placement=${placement}`);
+      const { ad } = await api(adServePath(placement));
       if (!ad || state.player !== player || (placement === 'banner_pause' && (ad.assetType !== 'image' || pauseGeneration !== player.pauseAdGeneration || !player.video.paused || player.adActive || player.video.ended))) return;
       const host = $(selector);
       if (!host) return;
@@ -1279,6 +1424,110 @@
     </nav>`;
   }
 
+  /* --------------------------------------------------------------- profile */
+
+  function telegramBadge() {
+    return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21.7 3.4 18.5 20c-.2 1.2-.9 1.5-1.9.9l-4.9-3.6-2.4 2.3c-.3.3-.5.5-1 .5l.4-5 9.1-8.2c.4-.4-.1-.6-.6-.2L6 13.7l-4.8-1.5c-1-.3-1.1-1 .2-1.5L20 3.5c.9-.3 1.7.2 1.7-.1Z"/></svg>`;
+  }
+
+  function accountAvatar(user) {
+    const photo = safeUrl(user?.profilePhotoUrl);
+    if (photo) {
+      return `<div class="large-avatar"><img src="${escapeHtml(photo)}" alt="تصویر پروفایل تلگرام" loading="lazy" decoding="async"><span class="avatar-badge" title="حساب تلگرام متصل است">${telegramBadge()}</span></div>`;
+    }
+    return `<div class="large-avatar">${escapeHtml(firstLetter(user?.accountName || 'م'))}<span class="avatar-badge" title="حساب تلگرام متصل است">${telegramBadge()}</span></div>`;
+  }
+
+  function continueTile(entry) {
+    const content = entry.content || {};
+    const art = safeUrl(content.backdropUrl || content.posterUrl);
+    const duration = Number(entry.durationSeconds || 0);
+    const position = Number(entry.positionSeconds || 0);
+    const percent = duration > 0 ? Math.min(100, Math.max(0, (position / duration) * 100)) : 0;
+    const remaining = duration > position ? Math.max(1, Math.round((duration - position) / 60)) : 0;
+    return `<button class="continue-tile" type="button" data-route="/player/${encodeURIComponent(content.id)}" aria-label="ادامه تماشای ${escapeHtml(content.titleFa || '')}">
+      <div class="continue-tile__art">
+        ${art ? `<img src="${escapeHtml(art)}" alt="" loading="lazy" decoding="async">` : ''}
+        <span class="continue-tile__play"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z"/></svg></span>
+        <span class="continue-tile__body">
+          <strong>${escapeHtml(content.titleFa || '')}</strong>
+          <small>${remaining ? `${formatNumber(remaining)} دقیقه باقی مانده` : 'تقریباً تمام شد'}</small>
+          <span class="continue-tile__bar"><i style="width:${percent.toFixed(1)}%"></i></span>
+        </span>
+      </div>
+    </button>`;
+  }
+
+  function inviteCard(referral) {
+    if (!referral?.enabled || !referral.code) return '';
+    const rewarded = Number(referral.rewarded || 0);
+    const invited = Number(referral.invited || 0);
+    const reward = Number(referral.rewardAmount || 0);
+    const share = `با دعوت من در ویزوستن عضو شو و فیلم و سریال ببین:`;
+    const telegramShare = `https://t.me/share/url?url=${encodeURIComponent(referral.inviteUrl || '')}&text=${encodeURIComponent(share)}`;
+    const whatsappShare = `https://wa.me/?text=${encodeURIComponent(`${share} ${referral.inviteUrl || ''}`)}`;
+    // One step from the next reward is the strongest nudge: show the gap, not a void.
+    const nextThreshold = rewarded + 1;
+    const fill = Math.min(100, (rewarded / Math.max(1, nextThreshold)) * 100);
+    return `<section class="invite-card" aria-labelledby="invite-title">
+      <div class="invite-card__head">
+        <span class="invite-card__badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 19.5v-1.4a3.7 3.7 0 0 0-3.7-3.7H6.2a3.7 3.7 0 0 0-3.7 3.7v1.4"/><circle cx="8.7" cy="6.3" r="3.4"/><path d="M21.5 19.5v-1.4a3.7 3.7 0 0 0-2.8-3.6M15.4 3.2a3.7 3.7 0 0 1 0 7.1"/></svg></span>
+        <div><h3 id="invite-title">${escapeHtml(referral.title || 'دوستانت را دعوت کن')}</h3>
+          <p>لینک اختصاصی‌ات را برای دوستانت بفرست. هر کس با آن عضو شود، برای همیشه به تو در «دعوت‌شده‌ها» اضافه می‌ماند${reward > 0 ? ` و ${formatNumber(reward)} تومان اعتبار هدیه می‌گیری.` : '.'}</p></div>
+      </div>
+      <div class="invite-card__meter">
+        <strong>${formatNumber(invited)}</strong><span>دعوت پذیرفته‌شده</span>
+        <i style="--fill:${fill.toFixed(0)}%"></i>
+      </div>
+      <div class="invite-link">
+        <input type="text" readonly value="${escapeHtml(referral.inviteUrl || referral.code)}" aria-label="لینک دعوت" id="invite-url-field">
+        <button type="button" data-copy-invite>کپی لینک</button>
+      </div>
+      <div class="invite-actions">
+        <a href="${escapeHtml(telegramShare)}" target="_blank" rel="noopener noreferrer">تلگرام</a>
+        <a href="${escapeHtml(whatsappShare)}" target="_blank" rel="noopener noreferrer">واتس‌اپ</a>
+        <button type="button" data-share-invite>اشتراک‌گذاری…</button>
+      </div>
+    </section>`;
+  }
+
+  function sessionIcon(platform) {
+    if (platform === 'android' || platform === 'pwa') return '<svg viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>';
+    if (platform === 'windows') return '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1.6"/><path d="M8 20h8M12 16v4"/></svg>';
+    return '<svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8 20h8"/></svg>';
+  }
+
+  function sessionsPanel(sessions) {
+    if (!sessions?.items?.length) return '';
+    const items = sessions.items.map((row) => {
+      const seen = row.current ? 'همین حالا' : relativeSessionTime(row.lastSeenAt);
+      return `<div class="session-row">
+        <span class="session-row__icon" aria-hidden="true">${sessionIcon(row.platform)}</span>
+        <div class="session-row__body"><strong>${escapeHtml(row.deviceName || 'دستگاه ناشناس')}</strong><small>آخرین فعالیت: ${escapeHtml(seen)}</small></div>
+        ${row.current ? '<span class="session-pill">این دستگاه</span>' : `<button class="session-row__end" type="button" data-end-session="${escapeHtml(row.id)}" aria-label="پایان دادن به این نشست"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>`}
+      </div>`;
+    }).join('');
+    const others = sessions.items.filter((row) => !row.current).length;
+    return `<section class="content-section" aria-labelledby="sessions-title">
+      <div class="section-head"><div><h2 id="sessions-title">دستگاه‌های فعال</h2><p>هر جا با حساب خود وارد شده‌اید؛ می‌توانید هر دستگاه را جدا خارج کنید.</p></div></div>
+      <div class="session-list">${items}</div>
+      ${others ? '<div class="session-actions"><button class="text-button" type="button" data-end-other-sessions>پایان دادن به همهٔ دستگاه‌های دیگر</button></div>' : ''}
+    </section>`;
+  }
+
+  function relativeSessionTime(value) {
+    if (!value) return 'نامشخص';
+    const stamp = new Date(value).getTime();
+    if (!Number.isFinite(stamp)) return 'نامشخص';
+    const minutes = Math.max(0, Math.round((Date.now() - stamp) / 60000));
+    if (minutes < 2) return 'همین حالا';
+    if (minutes < 60) return `${formatNumber(minutes)} دقیقه پیش`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${formatNumber(hours)} ساعت پیش`;
+    const days = Math.round(hours / 24);
+    return `${formatNumber(days)} روز پیش`;
+  }
+
   async function renderProfile(version) {
     setActiveNav('');
     setHeaderLabel('پروفایل');
@@ -1286,25 +1535,37 @@
       app.innerHTML = `<div class="page-shell page-top">${emptyState('ورود امن با تلگرام', 'بدون رمز عبور و تنها با یک کد شش‌رقمی وارد شوید. شماره تلفن شما به‌صورت رمزگذاری‌شده نگه‌داری می‌شود.', '<button class="primary-button" style="margin-top:18px" data-login>دریافت کد ورود</button>')}</div>`;
       return;
     }
-    const [stats, progressData] = await Promise.all([
+    const [stats, progressData, referral, sessions] = await Promise.all([
       api('/me/stats'),
       api('/progress').catch(() => ({ items: [] })),
+      api('/me/referral').catch(() => null),
+      api('/me/sessions').catch(() => null),
     ]);
     if (version !== state.routeVersion) return;
-    const progress = (progressData.items || []).slice(0, 8);
+    const progress = (progressData.items || []).slice(0, 12);
     const watchedHours = Math.floor(Number(stats.watchedSeconds || 0) / 3600);
+    const memberSince = formatDate(state.user.createdAt);
     app.innerHTML = `<div class="page-shell page-top account-page">
       ${roleSwitcher('user')}
       <section class="account-hero">
-        <div class="large-avatar">${escapeHtml(firstLetter(state.user.accountName))}</div>
-        <div><h1>${escapeHtml(state.user.accountName)}</h1><p>عضو و تبلیغ‌دهنده ویزوستن · از ${formatDate(state.user.createdAt)}</p></div>
+        ${accountAvatar(state.user)}
+        <div>
+          <h1>${escapeHtml(state.user.accountName)}</h1>
+          <p>عضو ویزوستن از ${memberSince}${state.user.telegramUsername ? ` · <span dir="ltr">@${escapeHtml(state.user.telegramUsername)}</span>` : ''}</p>
+        </div>
       </section>
       <section class="account-stats" aria-label="آمار حساب">
         <div><strong>${formatNumber(watchedHours)}</strong><span>ساعت تماشا</span></div>
         <div><strong>${formatNumber(stats.completed)}</strong><span>اثر کامل‌شده</span></div>
         <div><strong>${formatNumber(stats.favorites)}</strong><span>نشان‌شده</span></div>
       </section>
-      ${progress.length && onlinePlaybackVisible() ? `<section class="content-section account-progress"><div class="section-head"><div><h2>ادامه تماشا</h2><p>آخرین فعالیت پخش شما</p></div><button class="text-button" data-route="/home">مشاهده همه</button></div><div class="resume-scroller">${progress.map(continueCard).join('')}</div></section>` : ''}
+      <div class="update-banner" id="app-update-banner" role="status" aria-live="polite"></div>
+      ${progress.length && onlinePlaybackVisible() ? `<section class="continue-section" aria-labelledby="continue-title">
+        <div class="continue-section__head"><div><h2 id="continue-title">ادامه تماشا</h2><span>${formatNumber(progress.length)} فیلم و سریال در انتظار شماست</span></div><button class="text-button" type="button" data-route="/home">تازه‌ها</button></div>
+        <div class="continue-rail">${progress.map(continueTile).join('')}</div>
+      </section>` : ''}
+      ${inviteCard(referral)}
+      ${sessionsPanel(sessions)}
       <div class="account-groups">
         <section><h2>کتابخانه من</h2><div class="menu-list surface-panel">
           <button class="menu-row" data-route="/favorites"><div><span class="menu-icon">♡</span><span>نشان‌شده‌ها</span></div><small>${formatNumber(stats.favorites)} ←</small></button>
@@ -1318,6 +1579,87 @@
         </div></section>
       </div>
     </div>`;
+    checkAppUpdate().then(paintAppUpdate);
+  }
+
+  /**
+   * Android and Windows report their build through the native bridge. When the
+   * server publishes something newer, the card offers a one-tap download; the
+   * native side runs the installer.
+   */
+  /**
+   * The two shells report their build differently: Android replies over the
+   * origin-scoped WebMessage channel, Tauri exposes a command bridge. Both end in
+   * the same banner; the installer is always run natively.
+   */
+  function nativeBridge() {
+    if (window.__TAURI__?.core?.invoke) {
+      return {
+        kind: 'tauri',
+        info: () => window.__TAURI__.core.invoke('app_build_info').catch(() => null),
+        install: (update) => window.__TAURI__.core.invoke('install_app_update', { url: update.url, sha256: update.sha256 || '' }),
+      };
+    }
+    const bridge = window.VizostenNative;
+    if (!bridge || typeof bridge.postMessage !== 'function') return null;
+    return {
+      kind: 'webview',
+      info: () => new Promise((resolve) => {
+        // The WebMessageListener replies asynchronously through `onmessage`.
+        // `previous` must exist before the timer can fire, or the timeout path
+        // throws on a stale reference.
+        const previous = bridge.onmessage;
+        let settled = false;
+        const finish = (value) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          bridge.onmessage = previous;
+          resolve(value);
+        };
+        const timer = setTimeout(() => finish(null), 2500);
+        bridge.onmessage = (event) => {
+          try {
+            const parsed = JSON.parse(event.data);
+            if (!parsed || parsed.action !== 'appInfo') return;
+            finish(parsed);
+          } catch (_) { /* not our reply */ }
+        };
+        try { bridge.postMessage('{"action":"appInfo"}'); } catch (_) { finish(null); }
+      }),
+      install: (update) => { bridge.postMessage(JSON.stringify({ action: 'installUpdate', url: update.url, sha256: update.sha256 || '' })); return Promise.resolve(true); },
+    };
+  }
+
+  let appUpdatePromise = null;
+
+  async function checkAppUpdate() {
+    // One check per launch, no matter how many times the page re-renders.
+    if (appUpdatePromise) return appUpdatePromise;
+    appUpdatePromise = (async () => {
+      const bridge = nativeBridge();
+      if (!bridge) return null;
+      const info = await bridge.info();
+      if (!info || !(info.versionCode > 0)) return null;
+      try {
+        const query = new URLSearchParams({ platform: info.platform || 'android', versionCode: String(info.versionCode) });
+        if (info.abi) query.set('abi', info.abi);
+        const data = await api(`/app/release?${query.toString()}`);
+        return data?.update || null;
+      } catch (_) { return null; /* the update card is optional */ }
+    })();
+    return appUpdatePromise;
+  }
+
+  // The banner lives inside each page's markup, so paint it wherever it exists.
+  function paintAppUpdate(update) {
+    if (!update) return;
+    const banner = document.getElementById('app-update-banner');
+    if (!banner || banner.classList.contains('is-visible')) return;
+    banner.innerHTML = `<div class="update-banner__body"><strong>نسخهٔ ${escapeHtml(update.versionName)} آماده است</strong>
+      <small>${update.sizeBytes ? `${formatBytes(update.sizeBytes)} · ` : ''}${escapeHtml((update.notes || 'بهبود سرعت و رفع اشکال').slice(0, 90))}</small></div>
+      <button type="button" data-start-update="${escapeHtml(update.url)}" data-update-sha="${escapeHtml(update.sha256 || '')}">به‌روزرسانی</button>`;
+    banner.classList.add('is-visible');
   }
 
   async function renderAdvertiser(version) {
@@ -1334,7 +1676,7 @@
     const typeLabels = { video:'ویدیو', image:'تصویر / بنر', text:'متن', link:'دکمهٔ زیر فایل تلگرام' };
     const availableTypes = [...new Set(prices.map((price) => price.asset))];
     const typeOptions = availableTypes.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(typeLabels[type] || type)}</option>`).join('');
-    const priceCards = prices.map((price) => `<label class="price-card" data-slot-type="${escapeHtml(price.asset)}" hidden><input type="checkbox" name="placements" value="${escapeHtml(price.placement)}"><strong>${escapeHtml(price.label)}</strong><span>تعرفهٔ پایه: ${formatMoney(price.cpm, price.currency)} / ${price.group === 'link' ? 'هزار ارسال فایل' : 'هزار نمایش'}</span>${price.dimensions ? `<small class="creative-dimensions">ابعاد طراحی: ${formatNumber(price.dimensions.width)} × ${formatNumber(price.dimensions.height)} پیکسل</small>` : ''}</label>`).join('');
+    const priceCards = prices.map((price) => `<label class="price-card" data-slot-type="${escapeHtml(price.asset)}" data-responsive-slot="${price.responsiveDimensions ? 'true' : 'false'}" hidden><input type="checkbox" name="placements" value="${escapeHtml(price.placement)}"><strong>${escapeHtml(price.label)}</strong><span>تعرفهٔ پایه: ${formatMoney(price.cpm, price.currency)} / ${price.group === 'link' ? 'هزار ارسال فایل' : 'هزار نمایش'}</span>${price.responsiveDimensions ? `<small class="creative-dimensions">قالب موبایل: ${formatNumber(price.responsiveDimensions.mobile.width)} × ${formatNumber(price.responsiveDimensions.mobile.height)} · دسکتاپ: ${formatNumber(price.responsiveDimensions.desktop.width)} × ${formatNumber(price.responsiveDimensions.desktop.height)} پیکسل</small>` : price.dimensions ? `<small class="creative-dimensions">ابعاد طراحی: ${formatNumber(price.dimensions.width)} × ${formatNumber(price.dimensions.height)} پیکسل</small>` : ''}</label>`).join('');
     const statusLabels = { active: 'فعال', paused: 'متوقف', pending: 'در بررسی', rejected: 'ردشده', completed: 'پایان‌یافته', cancelled: 'لغوشده' };
     const campaigns = data.campaigns.length ? data.campaigns.map((campaign) => {
       const percent = campaign.budget > 0 ? Math.min(100, (campaign.spent / campaign.budget) * 100) : 0;
@@ -1360,6 +1702,10 @@
         <div><span>کلیک کل</span><strong>${formatNumber(data.analytics?.clicks)}</strong><small>نرخ کلیک ${formatNumber(data.analytics?.ctr)}٪</small></div>
         <div><span>هزینه کل</span><strong>${formatMoney(data.analytics?.spent)}</strong><small>کسرشده از کیف پول</small></div>
       </section>
+      <section class="site-analytics" aria-label="آمار تجمیعی سایت">
+        <div class="site-analytics__heading"><h2>آمار کلی سایت</h2><small>آمار تجمیعی و بدون نمایش اطلاعات شخصی؛ برای تصمیم‌گیری دربارهٔ کمپین</small></div>
+        ${[['بازدید آثار', data.siteStats?.views], ['دانلودها', data.siteStats?.downloads], ['شروع پخش آنلاین', data.siteStats?.plays]].map(([label, stat]) => `<article class="site-analytics__card"><strong>${escapeHtml(label)}</strong><b>${formatNumber(stat?.total || 0)}</b><span>فیلم ${formatNumber(stat?.movies || 0)} · سریال ${formatNumber(stat?.series || 0)}</span></article>`).join('')}
+      </section>
       <div class="advertiser-top">
         <section class="surface-panel wallet-card"><span class="wallet-label">موجودی قابل استفاده</span><strong class="wallet-balance">${formatMoney(data.wallet.balance, data.wallet.currency)}</strong><span class="wallet-currency">کیف پول امن کمپین‌ها</span>
           <form id="coupon-redemption-form" class="coupon-redemption"><label class="form-field"><span>کد افزایش موجودی</span><input class="form-input" name="code" maxlength="32" dir="ltr" autocomplete="off" required placeholder="کد تخفیف"></label><button class="primary-button" type="submit">اعمال کد</button></form>
@@ -1377,6 +1723,7 @@
           <label class="form-field"><span>بودجهٔ مشترک (ریال)</span><input class="form-input" name="budget" type="number" min="1" step="0.01" required><small>مبلغ یک‌بار رزرو می‌شود؛ حداقل بودجه باید حداقل به اندازهٔ بالاترین حداقل جایگاه‌های انتخابی باشد.</small></label>
           <label class="form-field" data-creative-field><span>نشانی HTTPS فایل تبلیغ</span><input class="form-input" name="creativeUrl" type="url" inputmode="url" required placeholder="https://cdn.example.com/ad.mp4"></label>
           <label class="form-field" data-upload-field hidden><span>یا فایل جدید تبلیغ</span><input class="form-input" type="file" name="creative" accept="video/mp4,video/webm,image/jpeg,image/png,image/webp"><small>با انتخاب فایل جدید، نشانی فایل نادیده گرفته می‌شود.</small></label>
+          <fieldset class="device-ad-fields" data-responsive-ad-fields hidden><legend>نمایش واکنش‌گرا و هدف‌گیری دستگاه</legend><label class="form-field"><span>دستگاه‌های مجاز</span><select class="form-select" name="deviceTarget"><option value="all">همهٔ دستگاه‌ها</option><option value="mobile">موبایل (مرورگر و اپ Android)</option><option value="android">فقط اپ Android</option><option value="desktop">فقط دسکتاپ</option></select><small>اگر تبلیغ عمومی باشد، نسخه‌های موبایل/دسکتاپ اختیاری‌اند و فایل اصلی جایگزین می‌شود.</small></label><label class="form-field"><span>نشانی نسخهٔ موبایل · 1080 × 1920</span><input class="form-input" name="mobileCreativeUrl" type="url" inputmode="url" placeholder="اختیاری؛ HTTPS"></label><label class="form-field"><span>نشانی نسخهٔ دسکتاپ · 1920 × 1080</span><input class="form-input" name="desktopCreativeUrl" type="url" inputmode="url" placeholder="اختیاری؛ HTTPS"></label></fieldset>
           <label class="form-field" data-bid-field><span>ضریب پیشنهاد (اولویت نمایش)</span><input class="form-input" name="bidMultiplier" type="range" min="1" max="${escapeHtml(state.config.maxPriorityMultiplier || 10)}" step="0.01" value="1" required><output data-bid-value>۱×</output><small>تعرفهٔ هر هزار نمایش برابر تعرفهٔ پایه × ضریب است. ضریب بالاتر احتمال انتخاب را بیشتر می‌کند.</small></label>
           <label class="form-field" data-skip-field hidden><span>زمان امکان رد کردن ویدیو (ثانیه)</span><input class="form-input" name="skipAfterSeconds" type="number" min="0" max="30" value="5"></label>
           <label class="form-field"><span>نشانی مقصد</span><input class="form-input" name="targetUrl" type="url" inputmode="url" placeholder="https://…"></label>
@@ -1403,8 +1750,13 @@
       const box = $('input', label); box.disabled = !visible; if (!visible) box.checked = false;
     });
     $('[data-slot-prompt]', form).hidden = Boolean(type);
+    const hasResponsivePlacement = $$('[name="placements"]:checked', form).some((box) => box.closest('[data-slot-type]')?.dataset.responsiveSlot === 'true');
+    $('[data-responsive-ad-fields]', form).hidden = !hasResponsivePlacement || !['image','video'].includes(type);
     const creativeField = $('[data-creative-field]', form), creative = $('[name="creativeUrl"]', form);
-    creativeField.hidden = !['image','video'].includes(type); creative.required = !creativeField.hidden && !$('[name=creative]', form).files.length;
+    creativeField.hidden = !['image','video'].includes(type);
+    const targetDevice = $('[name="deviceTarget"]', form)?.value || 'all';
+    const targetCreative = ['android','mobile'].includes(targetDevice) ? $('[name="mobileCreativeUrl"]', form)?.value.trim() : targetDevice === 'desktop' ? $('[name="desktopCreativeUrl"]', form)?.value.trim() : '';
+    creative.required = !creativeField.hidden && !targetCreative && !$('[name=creative]', form).files.length;
     $('[data-upload-field]', form).hidden = !form.dataset.editId || creativeField.hidden;
     $('[data-skip-field]', form).hidden = type !== 'video';
     const bidField = $('[data-bid-field]', form); bidField.hidden = !type || type === 'link';
@@ -1435,6 +1787,7 @@
     $('button[type=submit]',form).textContent='ارسال ویرایش برای تأیید';
     const values={campaignName:campaign.name,headline:campaign.headline,body:campaign.body,budget:campaign.budgetExact ? campaign.budgetExact.replace(/(\.\d*?[1-9])0+$|\.0+$/, '$1') : campaign.budget,
       creativeUrl:campaign.creativeUrl,targetUrl:campaign.targetUrl,landingMode:campaign.landingMode,telegramClickMode:campaign.telegramClickMode,
+      deviceTarget:campaign.deviceTarget || 'all',mobileCreativeUrl:campaign.mobileCreativeUrl || '',desktopCreativeUrl:campaign.desktopCreativeUrl || '',
       telegramPostText:campaign.telegramPostText,bidMultiplier:campaign.bidMultiplier || 1,skipAfterSeconds:campaign.skipAfterSeconds ?? 5};
     for (const [name,value] of Object.entries(values)) if (form.elements[name]) form.elements[name].value=value ?? '';
     const slot=(state.config.placementPrices || []).find(p=>p.placement===campaign.placement);
@@ -1442,6 +1795,7 @@
     form.elements.creativeType.value=slot?.asset || '';
     setCampaignCreativeType();
     for(const box of $$('[name=placements]',form)) box.checked=(campaign.placements || []).includes(box.value) && !box.disabled;
+    setCampaignCreativeType();
     $('[data-bid-value]',form).textContent=`${formatNumber(Number(form.elements.bidMultiplier.value))}×`;
     if(campaign.startsAt) window.CampaignDate.set(form,'startsAt',new Date(campaign.startsAt));
     if(campaign.endsAt) window.CampaignDate.set(form,'endsAt',new Date(campaign.endsAt));
@@ -1497,9 +1851,10 @@
 
   function openModal(content, options = {}) {
     closeModal();
-    modalRoot.innerHTML = `<div class="modal-backdrop" data-modal-backdrop><section class="modal-sheet" role="dialog" aria-modal="true" aria-labelledby="modal-title"><div class="modal-handle"></div>${content}</section></div>`;
+    const fullscreenClass = options.fullscreen ? ' ad-fullscreen-backdrop' : '';
+    const sheetClass = options.fullscreen ? ' ad-fullscreen-sheet' : '';
+    modalRoot.innerHTML = `<div class="modal-backdrop${fullscreenClass}" ${options.locked ? '' : 'data-modal-backdrop'}><section class="modal-sheet${sheetClass}" role="dialog" aria-modal="true" aria-labelledby="modal-title">${options.fullscreen ? '' : '<div class="modal-handle"></div>'}${content}</section></div>`;
     document.body.style.overflow = 'hidden';
-    if (options.locked) $('[data-modal-backdrop]')?.removeAttribute('data-modal-backdrop');
     requestAnimationFrame(() => $('.modal-sheet button, .modal-sheet input, .modal-sheet a')?.focus({ preventScroll: true }));
   }
 
@@ -1535,9 +1890,11 @@
     button.disabled = true;
     button.innerHTML = '<span class="spinner"></span> در حال بررسی';
     try {
-      const data = await api('/auth/verify', { method: 'POST', body: JSON.stringify({ code }) });
+      const inviteCode = pendingInviteCode();
+      const data = await api('/auth/verify', { method: 'POST', body: JSON.stringify({ code, inviteCode: inviteCode || undefined }) });
       state.token = data.token;
       state.user = data.user;
+      clearInviteCode();
       localStorage.setItem(storageKey, data.token);
       updateAccountUI();
       const callback = state.pendingAfterAuth;
@@ -1594,7 +1951,7 @@
     }
     openModal(`${modalHeader('آماده‌سازی دریافت')}<div style="display:grid;place-items:center;min-height:180px"><span class="spinner"></span></div>`, { locked: true });
     try {
-      const { ad } = await api('/ads/serve?placement=video_download');
+      const { ad } = await api(adServePath('video_download'));
       if (!ad || ad.assetType !== 'video') {
         showDownloadWarning(mediaId);
         return;
@@ -1636,10 +1993,13 @@
   function showPreRoll(ad, mediaId) {
     const media = ad.assetType === 'video'
       ? `<video id="preroll-video" src="${safeUrl(ad.creativeUrl)}" autoplay playsinline muted></video>`
-      : `<img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline)}">`;
+      : `<img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline || 'تبلیغ')}">`;
     let seconds = Math.max(0, Number(ad.skipAfterSeconds || 0));
-    openModal(`${modalHeader('پیام حامی Vizosten')}<div class="ad-stage"><span class="ad-label">تبلیغ</span>${media}<button class="ad-skip" id="skip-ad" type="button" ${seconds ? 'disabled' : ''}>${seconds ? `رد کردن · ${formatNumber(seconds)}` : 'رد کردن تبلیغ'}</button></div><div class="ad-copy">${ad.headline ? `<h3>${escapeHtml(ad.headline)}</h3>` : ''}<p>${escapeHtml(ad.body || '')}</p><a class="text-button" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">مشاهده آگهی</a></div>`, { locked: true });
-    const stopObserving = observeAdImpression(ad, $('.ad-stage video, .ad-stage img', modalRoot));
+    openModal(`<h2 class="ad-sr-only" id="modal-title">تبلیغ پیش از دریافت فایل</h2>
+      <a class="ad-fullscreen-click" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" aria-label="مشاهده تبلیغ ${escapeHtml(ad.headline || '')}" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}">
+        ${media}<span class="ad-fullscreen-label">تبلیغ</span><span class="ad-fullscreen-copy"><strong>${escapeHtml(ad.headline || 'تبلیغ')}</strong>${ad.body ? `<span>${escapeHtml(ad.body)}</span>` : ''}<small>برای مشاهده، هر جای صفحه را لمس کنید ↗</small></span>
+      </a><button class="ad-fullscreen-skip" id="skip-ad" type="button" ${seconds ? 'disabled' : ''}>${seconds ? `رد کردن · ${formatNumber(seconds)}` : 'رد کردن تبلیغ'}</button>`, { locked: true, fullscreen: true });
+    const stopObserving = observeAdImpression(ad, $('.ad-fullscreen-click video, .ad-fullscreen-click img', modalRoot));
     state.modalAdCleanup = stopObserving;
     const skip = $('#skip-ad');
     skip.dataset.mediaId = mediaId;
@@ -1647,10 +2007,9 @@
     skip.dataset.adSession = ad.session;
     const video = $('#preroll-video');
     if (video) {
-      video.muted = false;
       video.addEventListener('ended', () => { recordAdEvent(ad, 'complete'); showDownloadWarning(mediaId); }, { once: true });
       video.addEventListener('error', () => showDownloadWarning(mediaId), { once: true });
-      video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+      video.play().catch(() => { /* The full-screen click-through remains available. */ });
     }
     if (seconds > 0) {
       state.modalTimer = setInterval(() => {
@@ -1667,12 +2026,13 @@
 
   async function loadDownloadBanner(host) {
     try {
-      const { ad } = await api('/ads/serve?placement=banner_download');
+      const { ad } = await api(adServePath('banner_download'));
       if (!ad || !host.isConnected || !safeUrl(ad.creativeUrl)) return;
-      host.innerHTML = `<a class="full-ad-banner download-ad-banner" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" aria-label="${escapeHtml(ad.headline || 'مشاهده تبلیغ')}" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><span>تبلیغ</span><img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline || 'بنر تبلیغاتی')}"></a>`;
-      const cleanup = observeAdImpression(ad, $('img', host));
-      const timer = setTimeout(() => { cleanup(); if (host.isConnected) host.replaceChildren(); }, Math.max(1, Number(ad.durationSeconds) || 8) * 1000);
-      state.modalAdCleanup = () => { clearTimeout(timer); cleanup(); };
+      host.innerHTML = `<div class="download-fullscreen-ad"><a class="download-fullscreen-link" href="${escapeHtml(ad.tunnelUrl)}" target="_blank" rel="noopener" aria-label="مشاهده تبلیغ ${escapeHtml(ad.headline || '')}" data-ad-click="${escapeHtml(ad.id)}" data-ad-session="${escapeHtml(ad.session)}"><img src="${safeUrl(ad.creativeUrl)}" alt="${escapeHtml(ad.headline || 'تبلیغ')}"><span class="ad-fullscreen-label">تبلیغ</span><span class="ad-fullscreen-copy"><strong>${escapeHtml(ad.headline || 'تبلیغ')}</strong><small>برای مشاهده، هر جای صفحه را لمس کنید ↗</small></span></a><button type="button" class="ad-fullscreen-skip" id="close-download-ad">بستن</button></div>`;
+      const stopObserving = observeAdImpression(ad, $('.download-fullscreen-link img', host));
+      const timer = setTimeout(() => { if (state.modalAdCleanup) state.modalAdCleanup(); }, Math.max(1, Math.min(120, Number(ad.durationSeconds) || 8)) * 1000);
+      state.modalAdCleanup = () => { clearTimeout(timer); stopObserving(); if (host.isConnected) host.replaceChildren(); };
+      $('#close-download-ad', host).addEventListener('click', () => state.modalAdCleanup?.());
     } catch { /* Download remains available when advertising is unavailable. */ }
   }
 
@@ -1887,7 +2247,64 @@
     }
     const adClick = event.target.closest('[data-ad-click]');
     if (adClick) recordAdEvent({ id: adClick.dataset.adClick, session: adClick.dataset.adSession }, 'click');
+
+    if (event.target.closest('[data-copy-invite]')) {
+      const field = document.getElementById('invite-url-field');
+      const value = field?.value || '';
+      try {
+        await navigator.clipboard.writeText(value);
+        toast('لینک دعوت کپی شد؛ حالا برای دوستانت بفرست.', 'success');
+      } catch {
+        field?.select();
+        toast('لینک انتخاب شد؛ با Ctrl+C کپی کنید.', 'info');
+      }
+      return;
+    }
+    if (event.target.closest('[data-share-invite]')) {
+      const url = document.getElementById('invite-url-field')?.value || '';
+      if (navigator.share) {
+        try { await navigator.share({ title: 'ویزوستن', text: 'با دعوت من در ویزوستن عضو شو و فیلم و سریال ببین:', url }); } catch { /* dismissed */ }
+      } else {
+        try { await navigator.clipboard.writeText(url); toast('مرورگر اشتراک‌گذاری ندارد؛ لینک کپی شد.', 'success'); } catch { toast('لینک را دستی کپی کنید.', 'error'); }
+      }
+      return;
+    }
+    const endSession = event.target.closest('[data-end-session]');
+    if (endSession) {
+      endSession.disabled = true;
+      try {
+        await api(`/me/sessions/${encodeURIComponent(endSession.dataset.endSession)}`, { method: 'DELETE' });
+        toast('آن دستگاه از حساب خارج شد.', 'success');
+        route();
+      } catch (error) { toast(apiErrorMessage(error), 'error'); endSession.disabled = false; }
+      return;
+    }
+    if (event.target.closest('[data-end-other-sessions]')) {
+      if (!window.confirm('همهٔ دستگاه‌ها به‌جز این یکی از حساب خارج می‌شوند. ادامه می‌دهید؟')) return;
+      try {
+        const result = await api('/me/sessions/revoke-others', { method: 'POST' });
+        toast(result.ended ? `${formatNumber(result.ended)} دستگاه از حساب خارج شد.` : 'دستگاه دیگری فعال نبود.', 'success');
+        route();
+      } catch (error) { toast(apiErrorMessage(error), 'error'); }
+      return;
+    }
+    const startUpdate = event.target.closest('[data-start-update]');
+    if (startUpdate) {
+      const bridge = nativeBridge();
+      const url = rawUrl(startUpdate.dataset.startUpdate);
+      if (!bridge || !url) { toast('به‌روزرسانی فقط در اپلیکیشن پشتیبانی می‌شود.', 'error'); return; }
+      startUpdate.disabled = true;
+      startUpdate.textContent = 'در حال دانلود…';
+      try {
+        await bridge.install({ url, sha256: startUpdate.dataset.updateSha || '' });
+        toast('دانلود نسخهٔ تازه آغاز شد؛ پس از پایان، نصب را تأیید کنید.', 'success');
+      } catch { toast('اجرای به‌روزرسانی ممکن نشد.', 'error'); startUpdate.disabled = false; }
+      return;
+    }
+
     if (event.target.closest('#logout-user')) {
+      // Ending the session server-side keeps the device out of the list above.
+      if (state.user?.sessionId) api(`/me/sessions/${encodeURIComponent(state.user.sessionId)}`, { method: 'DELETE' }).catch(() => {});
       state.token = ''; state.user = null; localStorage.removeItem(storageKey); updateAccountUI(); toast('از حساب خارج شدید.', 'success'); route();
     }
   });
@@ -1906,6 +2323,7 @@
   });
 
   document.addEventListener('input', (event) => {
+    if (event.target.matches('#campaign-form [name=mobileCreativeUrl], #campaign-form [name=desktopCreativeUrl]')) { setCampaignCreativeType(); return; }
     if (event.target.matches('#campaign-form [name=bidMultiplier]')) $('[data-bid-value]', event.target.form).textContent = `${formatNumber(Number(event.target.value))}×`;
     if (event.target.id !== 'search-input') return;
     clearTimeout(state.searchTimer);
@@ -1942,7 +2360,7 @@
   });
 
   document.addEventListener('change', (event) => {
-    if (event.target.closest('#campaign-form') && event.target.matches('[name=creativeType], [name=landingMode], [name=creative]')) { setCampaignCreativeType(); return; }
+    if (event.target.closest('#campaign-form') && event.target.matches('[name=creativeType], [name=landingMode], [name=creative], [name=placements], [name=deviceTarget], [name=mobileCreativeUrl], [name=desktopCreativeUrl]')) { setCampaignCreativeType(); return; }
     if (!event.target.matches('[data-catalog-filter]')) return;
     const type = $('[data-search-type].active')?.dataset.searchType || '';
     runSearch(type, $('#search-input')?.value || '');
@@ -2004,15 +2422,32 @@
     }
   });
 
-  window.addEventListener('hashchange', route);
+  window.addEventListener('hashchange', () => {
+    route();
+    // Pages that host the banner are re-rendered from scratch; re-attach the
+    // update notice from the single cached result.
+    checkAppUpdate().then(paintAppUpdate);
+  });
   window.addEventListener('pagehide', () => state.player?.saveProgress?.(true));
+  // Native shells report download/hash/install progress on this event.
+  window.addEventListener('vizosten:update', (event) => {
+    const detail = event.detail || {};
+    const button = document.querySelector('[data-start-update]');
+    if (detail.action === 'updateFinished') {
+      if (button) { button.disabled = false; button.textContent = detail.installed ? 'نصب شد' : 'تلاش دوباره'; }
+      toast(detail.installed ? 'نسخهٔ تازه در حال نصب است.' : (detail.message || 'نصب کامل نشد.'), detail.installed ? 'success' : 'error');
+      return;
+    }
+    if (button && detail.message) button.textContent = detail.percent >= 0 ? `${formatNumber(detail.percent)}٪` : detail.message;
+  });
 
   async function initialize() {
     try {
+      rememberInviteCode();
       const tasks = [api('/config')];
       if (state.token) tasks.push(api('/me').catch(() => null));
       const [config, me] = await Promise.all(tasks);
-      state.config = config;
+      state.config = config || state.config;
       const siteName = 'Vizosten';
       document.title = 'Vizosten | ویزوستن';
       const brand = $('.header-brand-center strong');
@@ -2028,8 +2463,15 @@
       updateAccountUI();
       if (!window.location.hash) window.location.hash = '/home';
       else route();
+      // Let the splash fade once the first view has had a frame to paint.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        document.dispatchEvent(new CustomEvent('vizosten:ready'));
+        if (typeof window.__vizostenSplashDone === 'function') window.__vizostenSplashDone();
+      }));
     }
   }
 
+  // Keep the fixed site header visible while scrolling. The edge fades now stay
+  // anchored to the display and provide contrast without changing header state.
   initialize();
 })();

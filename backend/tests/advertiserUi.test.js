@@ -13,6 +13,7 @@ async function boot({ profileError = false } = {}) {
   w.localStorage.setItem('filmwork_session', 'test-token');
   const placements = [
     { placement:'pre_roll',group:'video',asset:'video',label:'پیش از پخش',dimensions:{width:1920,height:1080},cpm:50000,currency:'IRR' },
+    { placement:'video_download',group:'video',asset:'video',label:'قبل از دانلود',dimensions:{width:1920,height:1080},responsiveDimensions:{mobile:{width:1080,height:1920},desktop:{width:1920,height:1080}},cpm:50000,currency:'IRR' },
     { placement:'banner_home',group:'banner',asset:'image',label:'بنر اصلی',dimensions:{width:1200,height:200},cpm:50000,currency:'IRR' },
     { placement:'text_home',group:'banner',asset:'text',label:'متنی صفحه اصلی',cpm:50000,currency:'IRR' },
     { placement:'text_search',group:'banner',asset:'text',label:'متنی جستجو',cpm:40000,currency:'IRR' },
@@ -64,6 +65,23 @@ test('advertiser chooses text without a creative URL and can delete their campai
   await wait(() => requests.find((req) => req.url === '/api/advertiser/campaigns/one' && req.options.method === 'DELETE'));
   await wait(() => !w.document.querySelector('[data-campaign-delete="one"]') && w.document.querySelector('#campaign-form'));
   await new Promise((resolve) => setTimeout(resolve, 40));
+  dom.window.close();
+});
+
+test('responsive full-screen placements show exact mobile/desktop formats and targeting options', async () => {
+  const {dom,w}=await boot();
+  const form=w.document.querySelector('#campaign-form');
+  const type=form.querySelector('[name=creativeType]'); type.value='video'; type.dispatchEvent(new w.Event('change',{bubbles:true}));
+  const card=form.querySelector('[value=video_download]').closest('[data-slot-type]');
+  assert.match(card.textContent,/۱٬۰۸۰ × ۱٬۹۲۰/);
+  assert.match(card.textContent,/۱٬۹۲۰ × ۱٬۰۸۰/);
+  form.querySelector('[value=video_download]').checked=true;
+  form.querySelector('[value=video_download]').dispatchEvent(new w.Event('change',{bubbles:true}));
+  assert.equal(form.querySelector('[data-responsive-ad-fields]').hidden,false);
+  form.elements.deviceTarget.value='android'; form.elements.deviceTarget.dispatchEvent(new w.Event('change',{bubbles:true}));
+  form.elements.mobileCreativeUrl.value='https://cdn.example/android.mp4';
+  form.elements.mobileCreativeUrl.dispatchEvent(new w.Event('input',{bubbles:true}));
+  assert.equal(form.elements.creativeUrl.required,false);
   dom.window.close();
 });
 

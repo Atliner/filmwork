@@ -62,7 +62,10 @@ public class NativeEntryTest {
             "versions:[{label:'720p WEB-DL Kingmovie',streamUrl:'https://example.com/test.mkv',season:1,episode:1,subtitleUrls:[],audioUrls:[]}," +
             "{label:'1080p Blu-ray Valamovie',streamUrl:'https://example.com/alternate.mkv',season:1,episode:1,subtitleUrls:[],audioUrls:[]}]}));}});" +
             "</script>";
-        webView.loadDataWithBaseURL("https://namdarcompost.ir/", html, "text/html", "UTF-8", null);
+        // The bridge is origin-scoped to BuildConfig.APP_URL's host, so a literal
+        // domain here makes the test fail the moment the site moves. Derive the
+        // base from the same value the activity validates against.
+        webView.loadDataWithBaseURL(BuildConfig.APP_URL, html, "text/html", "UTF-8", null);
       });
       AtomicBoolean opened = new AtomicBoolean(false);
       long until = SystemClock.elapsedRealtime() + 20000;

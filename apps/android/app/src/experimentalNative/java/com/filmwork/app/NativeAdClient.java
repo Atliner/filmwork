@@ -19,6 +19,7 @@ import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.UUID;
 
 /**
  * Site API client for the experimental native player. Work is serialised so the
@@ -47,6 +48,7 @@ final class NativeAdClient {
   private final Handler main = new Handler(Looper.getMainLooper());
   private final String origin;
   private final String token;
+  private final String playbackSessionId = UUID.randomUUID().toString();
   private volatile boolean closed;
 
   NativeAdClient(String appUrl, String token) {
@@ -63,7 +65,7 @@ final class NativeAdClient {
     executor.execute(() -> {
       Ad ad = null;
       try {
-        JSONObject response = new JSONObject(request("GET", "/api/ads/serve?placement=" + placement, null, null));
+        JSONObject response = new JSONObject(request("GET", "/api/ads/serve?placement=" + placement + "&device=android", null, null));
         JSONObject item = response.optJSONObject("ad");
         if (item != null) {
           String id = item.optString("id");
@@ -156,6 +158,16 @@ final class NativeAdClient {
         catch (Exception ignored) { }
         if (attempt < 2) try { Thread.sleep(250L * (attempt + 1)); } catch (InterruptedException ex) { Thread.currentThread().interrupt(); return; }
       }
+    });
+  }
+
+  void recordPlaybackStart(String contentId) {
+    if (closed || contentId == null || !contentId.matches(UUID_PATTERN)) return;
+    executor.execute(() -> {
+      try {
+        JSONObject body = new JSONObject().put("sessionId", playbackSessionId);
+        request("POST", "/api/contents/" + contentId + "/play-events", body.toString(), null);
+      } catch (Exception ignored) { /* Aggregate analytics must never block playback. */ }
     });
   }
 

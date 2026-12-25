@@ -5,11 +5,28 @@ description = "Filmwork desktop web app"
 authors = ["Filmwork"]
 edition = "2021"
 
+# main.rs calls into the library, so the crate needs an explicit lib target.
+# Vite/mobile scaffolding in Tauri 2 expects this shape; without it a fresh
+# `cargo tauri build` can fail to resolve the `filmwork_desktop` crate name.
+[lib]
+name = "filmwork_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "filmwork-desktop"
+path = "src/main.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+# Update downloads: rustls-backed HTTP client, no OpenSSL on the build machine.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+# Checksum verification before the installer runs.
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [profile.release]
 panic = "abort"

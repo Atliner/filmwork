@@ -64,12 +64,15 @@ function decryptPhone(payload) {
   ]).toString('utf8');
 }
 
-function signUserToken(user) {
+function signUserToken(user, { sessionId = null } = {}) {
   return jwt.sign(
     {
       sub: String(user.id),
       role: user.role,
       kind: 'user',
+      // Present for rows in user_sessions; the middleware rejects revoked rows
+      // so the account page can end any signed-in device remotely.
+      ...(sessionId ? { sid: sessionId } : {}),
     },
     requireSecret('JWT_SECRET'),
     {

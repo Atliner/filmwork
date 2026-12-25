@@ -22,7 +22,7 @@ async function boot(hash, width = 1100, ads = {}) {
     else if (/^\/api\/contents\?/.test(path)) data = { items, pagination:{total:2,pages:1} };
     else if (path === '/api/contents/a') data = { content:{...items[0],views:12} };
     else if (path === '/api/contents/a/views') data = { views:13, counted:true };
-    else if (path.startsWith('/api/ads/serve?placement=')) data = { ad: ads[path.split('=')[1]] || null };
+    else if (path.startsWith('/api/ads/serve?placement=')) { const placement = new URL(path, 'https://example.test').searchParams.get('placement'); data = { ad: ads[placement] || null }; }
     else if (/^\/api\/ads\/.+\/events$/.test(path)) data = { accepted:true };
     else if (path.includes('/media-options') || path.includes('/comments')) data = { items:[] };
     else throw Error('Unexpected API: ' + path);
@@ -43,7 +43,7 @@ test('detail shows both names as one link, with story and facts preceding commen
   assert.match(link.getAttribute('href'), /^#\/person\?/);
   assert.equal(link.querySelectorAll('a').length, 0);
   const panels = [...w.document.querySelectorAll('.detail-layout > *')].map((n) => n.className);
-  assert.deepEqual(panels, ['detail-story','surface-panel detail-facts','surface-panel detail-comments']);
+  assert.deepEqual(panels, ['surface-panel detail-media-browser','detail-story','surface-panel detail-facts','surface-panel detail-comments']);
   dom.window.close();
 });
 test('optional game starts by choice and gives feedback without extra requests', async () => {

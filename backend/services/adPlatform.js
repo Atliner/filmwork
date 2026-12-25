@@ -56,6 +56,7 @@ async function readPlacements() {
       group: row.slot_group || meta.group,
       label: placementLabel(meta.placement, row.display_name_fa),
       dimensions: meta.dimensions || null,
+      responsiveDimensions: meta.responsiveDimensions || null,
       asset: meta.asset,
       order: Number(row.display_order || meta.order),
       enabled: row.is_enabled === undefined ? false : Boolean(row.is_enabled),

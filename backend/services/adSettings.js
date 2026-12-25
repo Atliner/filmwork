@@ -10,27 +10,27 @@
  */
 
 const PLACEMENTS = [
-  { placement: 'pre_roll', group: 'video', label: 'پیش از پخش (Pre-roll)', order: 1, asset: 'video', dimensions: { width:1920, height:1080 } },
-  { placement: 'mid_roll', group: 'video', label: 'میان‌پخش (Mid-roll)', order: 2, asset: 'video', dimensions: { width:1920, height:1080 } },
-  { placement: 'timed_banner', group: 'video', label: 'پس از پخش (Post-roll)', order: 3, asset: 'video', dimensions: { width:1920, height:1080 } },
-  { placement: 'video_download', group: 'video', label: 'ویدیو قبل از دانلود', order: 4, asset: 'video', dimensions: { width:1920, height:1080 } },
-  { placement: 'banner_player', group: 'banner', label: 'بنر روی پلیر', order: 5, asset: 'image', dimensions: { width:1200, height:200 } },
-  { placement: 'banner_pause', group: 'banner', label: 'بنر توقف', order: 6, asset: 'image', dimensions: { width:1200, height:200 } },
-  { placement: 'banner_download', group: 'banner', label: 'بنر قبل از دانلود', order: 7, asset: 'image', dimensions: { width:1200, height:200 } },
+  { placement: 'pre_roll', group: 'video', label: 'پیش از پخش (Pre-roll)', order: 1, asset: 'video', dimensions: { width:1920, height:1080 }, responsiveDimensions: { mobile: { width:1080, height:1920 }, desktop: { width:1920, height:1080 } } },
+  { placement: 'mid_roll', group: 'video', label: 'میانپخش (Mid-roll)', order: 2, asset: 'video', dimensions: { width:1920, height:1080 }, responsiveDimensions: { mobile: { width:1080, height:1920 }, desktop: { width:1920, height:1080 } } },
+  { placement: 'timed_banner', group: 'video', label: 'پس از پخش (Post-roll)', order: 3, asset: 'video', dimensions: { width:1920, height:1080 }, responsiveDimensions: { mobile: { width:1080, height:1920 }, desktop: { width:1920, height:1080 } } },
+  { placement: 'video_download', group: 'video', label: 'ویدیو قبل از دانلود', order: 4, asset: 'video', dimensions: { width:1920, height:1080 }, responsiveDimensions: { mobile: { width:1080, height:1920 }, desktop: { width:1920, height:1080 } } },
+  { placement: 'banner_player', group: 'banner', label: 'بنر روی پلیر', order: 5, asset: 'image', dimensions: { width:1200, height:200 }, responsiveDimensions: { mobile: { width:1080, height:540 }, desktop: { width:1200, height:200 } } },
+  { placement: 'banner_pause', group: 'banner', label: 'بنر توقف تمامصفحه', order: 6, asset: 'image', dimensions: { width:1920, height:1080 }, responsiveDimensions: { mobile: { width:1080, height:1920 }, desktop: { width:1920, height:1080 } } },
+  { placement: 'banner_download', group: 'banner', label: 'بنر تمامصفحه قبل از دانلود', order: 7, asset: 'image', dimensions: { width:1920, height:1080 }, responsiveDimensions: { mobile: { width:1080, height:1920 }, desktop: { width:1920, height:1080 } } },
   { placement: 'link_file_button', group: 'link', label: 'دکمه لینک زیر فایل (ربات)', order: 8, asset: 'link' },
-  { placement: 'banner_home', group: 'banner', label: 'بنر صفحهٔ اصلی', order: 9, asset: 'image', dimensions: { width:1200, height:200 } },
+  { placement: 'banner_home', group: 'banner', label: 'بنر صفحهٔ اصلی', order: 9, asset: 'image', dimensions: { width:1200, height:200 }, responsiveDimensions: { mobile: { width:1080, height:540 }, desktop: { width:1200, height:200 } } },
   { placement: 'text_home', group: 'banner', label: 'تبلیغ متنی صفحهٔ اصلی', order: 10, asset: 'text' },
-  { placement: 'banner_detail', group: 'banner', label: 'بنر صفحهٔ جزئیات اثر', order: 11, asset: 'image', dimensions: { width:1200, height:200 } },
+  { placement: 'banner_detail', group: 'banner', label: 'بنر صفحهٔ جزئیات اثر', order: 11, asset: 'image', dimensions: { width:1200, height:200 }, responsiveDimensions: { mobile: { width:1080, height:540 }, desktop: { width:1200, height:200 } } },
   { placement: 'text_detail', group: 'banner', label: 'تبلیغ متنی صفحهٔ جزئیات اثر', order: 12, asset: 'text' },
-  { placement: 'banner_search', group: 'banner', label: 'بنر صفحهٔ جست‌وجو', order: 13, asset: 'image', dimensions: { width:1200, height:200 } },
-  { placement: 'text_search', group: 'banner', label: 'تبلیغ متنی صفحهٔ جست‌وجو', order: 14, asset: 'text' },
+  { placement: 'banner_search', group: 'banner', label: 'بنر صفحهٔ جستوجو', order: 13, asset: 'image', dimensions: { width:1200, height:200 }, responsiveDimensions: { mobile: { width:1080, height:540 }, desktop: { width:1200, height:200 } } },
+  { placement: 'text_search', group: 'banner', label: 'تبلیغ متنی صفحهٔ جستوجو', order: 14, asset: 'text' },
 ];
 
 const PLACEMENT_KEYS = PLACEMENTS.map((item) => item.placement);
 
 const GROUPS = [
   { group: 'video', label: 'ویدیویی', hint: '۴ جایگاه · تبلیغ ویدیویی داخل پلیر' },
-  { group: 'banner', label: 'بنری', hint: 'جایگاه‌های بنری و متنی' },
+  { group: 'banner', label: 'بنری', hint: 'جایگاههای بنری و متنی' },
   { group: 'link', label: 'لینکی', hint: '۱ جایگاه · دکمه لینک زیر فایل' },
 ];
 

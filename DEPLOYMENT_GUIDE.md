@@ -45,7 +45,22 @@ npm run build:css
 mysql -u CPANEL_DB_USER -p CPANEL_DB_NAME < ~/filmwork/database/schema.sql
 ```
 
-Schema از InnoDB و `utf8mb4` استفاده می‌کند و جدول‌ها را idempotent می‌سازد. جدول‌های `playback_progress` و `download_history` به‌ترتیب ادامه‌تماشا و تاریخچه ارسال فایل را نگه می‌دارند؛ شماره تلفن یا متن خصوصی تلگرام در این جدول‌ها ذخیره نمی‌شود. برای ارتقای ساختارهای موجود از migrationهای مربوط استفاده کنید؛ اجرای مجدد schema ستون‌های جدید را به جدول موجود اضافه نمی‌کند. در پایان یک procedure نگه‌داری به نام `promote_media_fallback` ایجاد می‌شود. API برای بازیابی به procedure وابسته نیست و همان جابه‌جایی را داخل transaction و با `SELECT ... FOR UPDATE` انجام می‌دهد. اگر host اجازه `CREATE ROUTINE` نمی‌دهد، فقط بخش بین `DROP PROCEDURE` و آخر فایل را حذف و import را تکرار کنید.
+Schema از InnoDB و `utf8mb4` استفاده می‌کند و جدول‌ها را idempotent می‌سازد. جدول‌های `playback_progress` و `download_history` به‌ترتیب ادامه‌تماشا و تاریخچه ارسال فایل را نگه می‌دارند؛ شماره تلفن یا متن خصوصی تلگرام در این جدول‌ها ذخیره نمی‌شود. برای ارتقای ساختارهای موجود از migrationهای مربوط استفاده کنید؛ اجرای مجدد schema ستون‌های جدید را به جدول موجود اضافه نمی‌کند.
+
+### migrationهای جدید (دسامبر ۲۰۲۶): عکس پروفایل، دعوت دوستان و دستگاه‌های فعال
+
+برای نصب‌های موجود، این فایل را یک‌بار اجرا کنید (اجرای دوباره بی‌خطر است):
+
+```bash
+mysql -u CPANEL_DB_USER -p CPANEL_DB_NAME < ~/filmwork/database/migrations/2026-12-profile-referrals-sessions.sql
+```
+
+این migration به `users` ستون‌های `tg_photo_url`، `tg_photo_hash`، `tg_photo_synced_at`، `referral_code`، `referred_by` و `referral_rewarded_at` را اضافه می‌کند و جدول‌های `user_sessions` و `referral_rewards` را می‌سازد. تا وقتی این فایل اجرا نشده باشد:
+
+- ورود کاربران همچنان کار می‌کند (توکن‌ها شناسهٔ نشست ندارند و بررسی لغو انجام نمی‌شود)،
+- صفحهٔ پروفایل بدون عکس تلگرام، کارت دعوت و فهرست دستگاه‌ها بالا می‌آید و خطا نمی‌دهد.
+
+پس از اجرا، برای هر ورود یک ردیف در `user_sessions` ساخته می‌شود و «پایان دادن به دستگاه» واقعاً توکن آن دستگاه را باطل می‌کند. عکس پروفایل فقط زمانی گرفته می‌شود که `AUTH_BOT_TOKEN` معتبر باشد و کاربر عکس عمومی داشته باشد؛ فایل‌ها در `backend/uploads/profiles/` نوشته می‌شوند و همان مسیر استاتیک `/uploads` آن‌ها را سرو می‌کند. در پایان یک procedure نگه‌داری به نام `promote_media_fallback` ایجاد می‌شود. API برای بازیابی به procedure وابسته نیست و همان جابه‌جایی را داخل transaction و با `SELECT ... FOR UPDATE` انجام می‌دهد. اگر host اجازه `CREATE ROUTINE` نمی‌دهد، فقط بخش بین `DROP PROCEDURE` و آخر فایل را حذف و import را تکرار کنید.
 
 ## 4) ساخت کلیدها و `.env`
 
@@ -62,8 +77,8 @@ openssl rand -hex 32   # PHONE_ENCRYPTION_KEY
 
 | متغیر | کاربرد |
 |---|---|
-| `APP_URL` | URL کامل HTTPS بدون slash پایانی |
-| `CORS_ORIGINS` | originهای مجاز، جداشده با کاما |
+| `APP_URL` | URL کامل HTTPS **دامنهٔ اصلی**، بدون slash پایانی |
+| `CORS_ORIGINS` | originهای اضافی مجاز، جداشده با کاما (برای دامنه‌های دوم و سوم) |
 | `DB_*` | اطلاعات MySQL ساخته‌شده در cPanel |
 | `JWT_SECRET` | امضای sessionهای کاربر و مالک |
 | `AUTH_CODE_PEPPER` | HMAC کدهای ورود و داده‌های ضدتقلب |
@@ -270,19 +285,119 @@ node --check server.js
 
 هدف: هر تغییری در گیت‌هاب می‌دهید، بدون باز کردن File Manager و کپی دستی فایل‌ها، روی هاست اعمال شود. سه راه دارید؛ اولی سریع‌ترین است.
 
+### چند دامنه روی یک هاست
+
+می‌توانید چند دامنه (مثلاً `example.com` و `www.example.com` یا یک دامنهٔ قدیمی و یکی جدید) را به همین برنامه وصل کنید.
+
+- **`APP_URL` فقط یک مقدار می‌گیرد**: دامنهٔ اصلی. این مقدار در production اجباری است و برای ساخت لینک‌های مطلق (تصاویر تبلیغات، لینک دعوت) استفاده می‌شود. برای همین باید دامنه‌ای باشد که همیشه فعال و روی HTTPS است.
+- **دامنه‌های دیگر نیازی به تنظیم ندارند.** برنامه هر درخواستی را که `Origin` آن با `Host` همان درخواست یکی باشد مجاز می‌داند؛ یعنی هر دامنه‌ای که به این سرور اشاره کند کار می‌کند. اگر خواستید صریحاً هم اضافه کنید:
+  ```env
+  CORS_ORIGINS=https://example.com,https://www.example.com,https://old-domain.com
+  ```
+- در cPanel برای **هر** دامنه یک alias روی همان Node App تعریف کنید (Domains → Node.js App → Add Domain)، وگرنه وب‌سرور درخواست را به برنامه نمی‌رساند و صفحه اصلاً لود نمی‌شود.
+- اگر بعد از افزودن دامنه صفحه **سفید/نیمه‌لود** می‌ماند، اول کنسول مرورگر (F12) را ببینید: خطای `ORIGIN_REJECTED` یعنی CORS، و نبودِ هیچ درخواستی یعنی cPanel دامنه را به برنامه وصل نکرده است. در لاگ Node خط `CORS allowlist: ...` نشان می‌دهد برنامه چه originهایی را پذیرفته است.
+
 ### راه ۱ — دکمه داخل کنسول مالک (پیشنهادی)
 
-1. در `.env` روی هاست این خط را اضافه کنید (اگر ریپو خصوصی است `GITHUB_TOKEN` هم لازم است):
+1. در `.env` روی هاست این خط‌ها را اضافه کنید:
    ```env
    GITHUB_REPO=Atliner/filmwork
    GITHUB_BRANCH=main
+   GITHUB_TOKEN=github_pat_...   # فقط برای مخزن خصوصی
    ```
 2. سرویس Node را ری‌استارت کنید.
 3. کنسول مالک → منوی **به‌روزرسانی از گیت‌هاب** → اول «پیش‌نمایش تغییرات» و بعد «اعمال روی هاست».
 
+#### ساخت `GITHUB_TOKEN` (مخزن خصوصی)
+
+ساخت توکن در تنظیمات **حساب شخصی** است، نه تنظیمات مخزن. صفحهٔ Deploy keys / Secrets and variables که در تنظیمات مخزن می‌بینید ربطی به این کار ندارد.
+
+1. روی عکس پروفایل (بالا سمت راست) بزنید → **Settings**.
+2. در ستون کنار، پایین‌ترین گزینه: **Developer settings**.
+3. **Personal access tokens** → **Fine-grained tokens** → **Generate new token**.
+   (میان‌بر: `https://github.com/settings/personal-access-tokens/new`)
+4. **Resource owner** = حساب خودتان؛ **Repository access** = Only select repositories → `Atliner/filmwork`.
+5. **Permissions** → **Repository permissions** → **Contents** = **Read-only**. چیز دیگری لازم نیست.
+6. **Generate token** و همان لحظه کپی کنید (توکن فقط یک‌بار نمایش داده می‌شود).
+
+> **Deploy keys جایگزین این توکن نیست.** آن کلید SSH برای `git` است، ولی این دکمه API گیت‌هاب را با هدر `Authorization: Bearer` صدا می‌زند. برای `git pull` در راه ۲ مفید است، برای دکمهٔ کنسول نه.
+
 این کار فقط سه پوشه `backend/`، `frontend/` و `database/` را از آخرین کامیت شاخه انتخابی می‌گیرد و فایل‌های تغییرکرده را جایگزین می‌کند. `.env`، `node_modules` و `uploads` هرگز دست نمی‌خورند. اگر `frontend/tailwind.css` تغییر کرده باشد، یک‌بار `npm run build:css` لازم است.
 
-> اگر هاست به `api.github.com` دسترسی نداشته باشد، صفحه همان‌جا خطا و مسیر دستی را نشان می‌دهد.
+**اگر دکمه «اعمال روی هاست» خطا داد، پیام خطا را بخوانید — کد خطا علت را مشخص می‌کند:**
+
+| کد | معنی و راه‌حل |
+|---|---|
+| `GITHUB_TLS` (`UNABLE_TO_VERIFY_LEAF_SIGNATURE`) | گواهی TLS رد شده، نه قطعی شبکه؛ `curl` و `git` روی همین هاست کار می‌کنند. CA هاست قدیمی است: `DEPLOY_TLS=relaxed` را در `.env` بگذارید و سرویس Node را ری‌استارت کنید، یا CA هاست را به‌روز کنید. |
+| `GITHUB_UNREACHABLE` (`ENOTFOUND`/`ECONNREFUSED`) | DNS یا خروج به گیت‌هاب مسدود است. از راه ۲ یا ۳ استفاده کنید. |
+| `GITHUB_TIMEOUT` | اتصال کند/مسدود؛ `DEPLOY_TIMEOUT_MS` را افزایش دهید یا از راه ۲ استفاده کنید. |
+| `GITHUB_BRANCH_NOT_FOUND` | نام شاخه یا `GITHUB_REPO` غلط است. |
+| `DEPLOY_NOT_CONFIGURED` | `GITHUB_REPO` تنظیم نشده یا سرویس Node بعد از تغییر `.env` ری‌استارت نشده است. |
+| 502 خالی (HTML، بدون JSON) | پاسخ به پلتفرم نرسید (پروسه وسط کار ری‌استارت شد). یک‌بار دیگر امتحان کنید؛ اگر تکرار شد لاگ Node را ببینید. |
+
+> ری‌استارت دیگر وسط درخواست انجام نمی‌شود: ابتدا پاسخ کامل برمی‌گردد و بعد `tmp/restart.txt` نوشته می‌شود. پس مرورگر نباید ۵۰۲ ببیند.
+
+> دکمه کنسول فقط `backend/`، `frontend/`، `database/` و چند فایل ریشه را همگام می‌کند؛ **`apps/` را نه**. فایل‌های APK/EXE از artifactهای گردش‌کار `build-apps.yml` می‌آیند.
+
+### راه بدون گیت (وقتی `git fetch` احراز هویت نمی‌شود)
+
+اگر شاخه خصوصی است یا `git` روی هاست کار نمی‌کند، این تک‌خطی کد شاخه را مستقیم از گیت‌هاب می‌گیرد و در همان پوشه باز می‌کند. مخزن الان عمومی است، پس توکن لازم نیست:
+
+```bash
+cd ~/filmwork && curl -fsSL https://codeload.github.com/Atliner/filmwork/tar.gz/refs/heads/arena/dcc32b92-filmwork | tar -xz --strip-components=1 --exclude='backend/.env*' --exclude='backend/uploads/*' -C . && mkdir -p backend/tmp && touch backend/tmp/restart.txt
+```
+
+`--exclude` تضمین می‌کند `.env` و `uploads` دست نخورند.
+
+> **این جایگزین `git pull` نیست، یک راه نجات است.** هر بار کل کد را روی فایل‌های موجود بازنویسی می‌کند و تاریخچه‌ای نگه نمی‌دارد. اگر بعداً خواستید `git pull` هم داشته باشید، یک‌بار پوشه را به مخزن تبدیل کنید (بخش بعد).
+
+### چرا سایت روی لودینگ می‌ماند و چطور مطمئن شویم کد جدید روی هاست است
+
+**علت واقعی (دی ۱۴۰۴):** صفحهٔ سفارشیِ اسپلش (لوگوی ویزوستن + «فیلم، سریال، هرجا») با `position:fixed; z-index:2000` تمام صفحه را می‌پوشاند و فقط یک `<script>` **inline** آن را برمی‌داشت. سرور هدر `Content-Security-Policy: script-src 'self'` می‌فرستد و CSP اسکریپت inline را بی‌صدا رد می‌کند؛ نتیجه: برنامه سالم بالا می‌آمد ولی تا ابد زیر اسپلش پنهان می‌ماند. فایل‌ها همه ۲۰۰ برمی‌گرداندند، پس از بیرون «سایت خراب» به نظر می‌رسید.
+
+اصلاح: منطق اسپلش به `frontend/boot.js` منتقل شد (فایل جدا، مجاز تحت `script-src 'self'`)، و یک failsafe در CSS اضافه شد که اسپلش را در هر حال بعد از ۸ ثانیه محو می‌کند.
+
+**تستِ «کد جدید رسیده یا نه» بدون ورود به پنل:** این آدرس را باز کنید:
+
+```
+https://namdarcompost.ir/api/health
+```
+
+باید `build.id` و `build.assetVersions` را ببینید. اگر نبود، کد قدیمی روی هاست است و هیچ ری‌استارتی آن را عوض نمی‌کند.
+
+### اگر پوشهٔ هاست مخزن گیت نیست (خطای `not a git repository`)
+
+اگر فایل‌ها را با File Manager آپلود کرده‌اید یا cPanel آن‌ها را کپی کرده، پوشهٔ `~/filmwork` فایل دارد ولی `.git` ندارد؛ در این حالت **هیچ** فرمان `git` کار نمی‌کند. یک‌بار پوشه را به مخزن تبدیل کنید (فایل‌های فعلی مثل `.env` و `uploads` حفظ می‌شوند).
+
+> **هر دستور را در یک خط بزنید.** اگر یک بلوک چندخطی را یک‌جا بچسبانید، git وقتی رمز می‌پرسد خط بعدی را به‌جای نام کاربری می‌خورد و پیام عجیبی مثل `Password for 'https://git%20reset%20--mixed%20FETCH_HEAD@github.com'` می‌دهد.
+
+**مرحلهٔ ۱ — تبدیل به مخزن:**
+
+```bash
+cd ~/filmwork && git init && git remote add origin https://github.com/Atliner/filmwork.git && git fetch --depth 1 origin arena/dcc32b92-filmwork
+```
+
+برای **مخزن خصوصی** این مرحله با `Authentication failed` متوقف می‌شود، چون git نمی‌تواند رمز بپرسد. توکن را داخل آدرس بگذارید و همان خط را دوباره بزنید:
+
+```bash
+cd ~/filmwork && git remote set-url origin https://YOUR_TOKEN@github.com/Atliner/filmwork.git && git fetch --depth 1 origin arena/dcc32b92-filmwork
+```
+
+اگر نمی‌خواهید توکن داخل `.git/config` ذخیره شود، به‌جایش این را بزنید (توکن ذخیره نمی‌شود):
+
+```bash
+cd ~/filmwork && git -c http.extraheader="Authorization: Basic $(printf 'x:%s' YOUR_TOKEN | base64 -w0)" fetch --depth 1 origin arena/dcc32b92-filmwork
+```
+
+**مرحلهٔ ۲ — هم‌تراز کردن فایل‌ها** (پس از موفق شدن fetch):
+
+```bash
+cd ~/filmwork && git reset --mixed FETCH_HEAD && git checkout FETCH_HEAD -- . && git checkout -B arena/dcc32b92-filmwork FETCH_HEAD && mkdir -p backend/tmp && touch backend/tmp/restart.txt
+```
+
+`git reset --mixed` عمداً استفاده شده: `--hard` فایل‌های ویرایش‌نشده را بازنویسی می‌کند، ولی `--mixed` فقط ایندکس می‌سازد و به فایل‌های روی دیسک دست نمی‌زند. `.env` و `uploads` در گیت نیستند و در هر حالت دست‌نخورده می‌مانند.
+
+از این پس **راه ۲** (و دکمهٔ کنسول) کار می‌کند و دیگر نیازی به این مراحل نیست.
 
 ### راه ۲ — `git pull` در Terminal cPanel (بدون هیچ تنظیمی)
 
@@ -312,6 +427,7 @@ cPanel → **Git™ Version Control** → مخزن را clone/ثبت کنید �
 | `database/migrations/2026-11-ad-settings.sql` | جایگاه‌های جدید تبلیغات (۸ جایگاه)، ستون‌های مدت/فایل/بررسی کمپین و جدول `app_settings` برای تنظیمات تبلیغات؛ بدون این فایل صفحه «تنظیمات تبلیغات» و سرو تبلیغ کار نمی‌کند |
 | `database/migrations/2026-11-fix-ad-placement-enums.sql` | پس از migration تنظیمات تبلیغات اجرا شود: جایگاه‌های قدیمی و جدید را سازگار و کمپین‌های `post_play` را بدون حذف تاریخچه به `timed_banner` منتقل می‌کند؛ قبل از اجرا پشتیبان بگیرید. |
 | `database/migrations/2026-11-advertiser-coupons.sql` | کدهای افزایش موجودی کیف پول تبلیغ‌دهندگان؛ جدول کدها و مصرف‌ها و نوع تراکنش `coupon_credit` را اضافه می‌کند |
+| `database/migrations/2026-12-advertiser-site-analytics.sql` | ثبت idempotent شروع پخش در اپ Android؛ برای آمار تجمیعی بازدید/دانلود/پخش به تفکیک فیلم و سریال در داشبورد تبلیغ‌دهنده لازم است. پس از بکاپ و پیش از انتشار اجرا شود |
 
 ## 12) رفع اشکال سریع
 
